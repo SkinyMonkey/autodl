@@ -173,6 +173,8 @@ def _download_first(candidates: list[dict], staging: Path, finish) -> Path | Non
     waiting, active, started = list(candidates[:TRIES]), [], time.monotonic()
     while (waiting or active) and time.monotonic() - started < TRACK_CAP:
         busy = {a["user"] for a in active}
+        # A peer that just refused or failed (e.g. "Too many files") goes behind everyone else.
+        waiting.sort(key=lambda c: c["user"] in _failed_users)
         for c in [c for c in waiting if c["user"] not in busy][:PARALLEL - len(active)]:
             waiting.remove(c)
             busy.add(c["user"])

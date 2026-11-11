@@ -60,3 +60,17 @@ def test_rejected_file_tries_the_next_peer(monkeypatch, tmp_path):
     got = p._download_first([cand("fake320"), cand("good")], tmp_path,
                             lambda path, c: None if c["user"] == "fake320" else path)
     assert got.name == "good.mp3" and "fake320" in p._failed_users
+
+
+def test_peer_that_refused_goes_behind_other_peers(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "PARALLEL", 1)
+    fake_slskd(monkeypatch, tmp_path, {"pool": 5, "other": 5})
+    tried = []
+
+    def finish(path, c):
+        tried.append(c["file"]["filename"])
+        return None if c["user"] == "pool" else path
+
+    pool2 = {"user": "pool", "file": {"filename": "pool.mp3", "size": 2}}
+    got = p._download_first([cand("pool"), pool2, cand("other")], tmp_path, finish)
+    assert got.name == "other.mp3" and tried == ["pool.mp3", "other.mp3"]  # pool's 2nd copy skipped
