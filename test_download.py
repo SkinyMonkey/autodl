@@ -1,0 +1,62 @@
+"""_download_first against a fake slskd and a fake clock: a peer that keeps us queued
+must not block a peer that delivers."""
+
+from autodl import providers as p
+
+
+def fake_slskd(monkeypatch, tmp_path, ready_at):
+    """ready_at: {user: seconds until that peer's transfer completes, or None = queued forever}."""
+    clock, dests, cancelled = [0.0], {}, []
+    monkeypatch.setattr(p.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(p.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(p, "_failed_users", set())
+
+    def api(method, path, body=None):
+        if method == "POST":
+            dests[body["username"]] = (body["options"]["destination"], clock[0])
+            return {}
+        if method == "DELETE":
+            cancelled.append(path.split("/")[-2])
+            return None
+        files = []
+        for user, (dest, since) in dests.items():
+            done = ready_at[user] is not None and clock[0] - since >= ready_at[user]
+            if done:
+                (tmp_path / dest).mkdir(exist_ok=True)
+                (tmp_path / dest / f"{user}.mp3").write_text("x")
+            files.append({"username": user, "directories": [{"files": [{
+                "id": user, "filename": f"{user}.mp3", "requestedAt": "1",
+                "state": "Completed, Succeeded" if done else "Queued, Remotely",
+                "bytesTransferred": 10 if done else 0}]}]})
+        return files
+
+    monkeypatch.setattr(p, "_api", api)
+    return clock, cancelled
+
+
+def cand(user):
+    return {"user": user, "file": {"filename": f"{user}.mp3", "size": 1}}
+
+
+def test_parallel_peer_wins_and_queued_one_is_cancelled(monkeypatch, tmp_path):
+    clock, cancelled = fake_slskd(monkeypatch, tmp_path, {"queued": None, "good": 10})
+    got = p._download_first([cand("queued"), cand("good")], tmp_path, lambda path, c: path)
+    assert got.name == "good.mp3"
+    assert cancelled == ["queued"] and clock[0] < 30
+
+
+def test_queued_peer_is_dropped_after_queue_wait(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "PARALLEL", 1)
+    clock, cancelled = fake_slskd(monkeypatch, tmp_path, {"queued": None, "good": 10})
+    got = p._download_first([cand("queued"), cand("good")], tmp_path, lambda path, c: path)
+    assert got.name == "good.mp3"
+    assert cancelled == ["queued"] and "queued" in p._failed_users
+    assert p.QUEUE_WAIT <= clock[0] < p.QUEUE_WAIT + 30
+
+
+def test_rejected_file_tries_the_next_peer(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "PARALLEL", 1)
+    fake_slskd(monkeypatch, tmp_path, {"fake320": 5, "good": 5})
+    got = p._download_first([cand("fake320"), cand("good")], tmp_path,
+                            lambda path, c: None if c["user"] == "fake320" else path)
+    assert got.name == "good.mp3" and "fake320" in p._failed_users

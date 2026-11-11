@@ -23,6 +23,9 @@ PREFIX_NOISE = re.compile(r"^\s*(premiere|free dl|free download|out now)\s*[:|\-
 FEAT = re.compile(r"\s(feat|ft|featuring)\.?\s.*$", re.I)
 BRACKETS = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
 DASH = re.compile(r"\s+-\s+")
+SCENE_DASH = re.compile(r"-(?![^()\[\]]*[)\]])")  # "artist-title_(version)-group", never inside brackets
+TRAILING_LENGTH = re.compile(r"\s(extended(?: mix| version| edit)?|original(?: mix| version)?|radio (?:edit|mix|version))$")
+JOINERS = {"and", "feat", "ft", "featuring", "x", "vs", "with"}
 TRACKNUM = re.compile(r"^\s*(?:[A-Da-d]?\d{1,3})\s*(?:[.)_-]\s*|\s+)")
 # Filename junk seen on Soulseek: "(X Remix) 128", "(Edit) Dirty 134", "- 2A", "- www.site.com".
 TRAILING_JUNK = re.compile(r"([)\]])(?:\s+(?:\d{2,3}|\d{1,2}[ab]|dirty|clean|explicit))+\s*$", re.I)
@@ -95,6 +98,9 @@ def parse_title(title: str) -> Parsed:
         else:
             kept.append(p)
     base = normalize(FEAT.sub("", " ".join([parts[0], *kept])))
+    if (m := TRAILING_LENGTH.search(base)) and m.start() > 0:  # "More Pressure XTND", "Song Extended Mix"
+        versions.append(m.group(1))
+        base = base[:m.start()]
 
     core, length = set(), ""
     for v in versions:
@@ -113,26 +119,58 @@ def _has(haystack: str, needle: str) -> bool:
     return bool(needle) and f" {needle} " in f" {haystack} "
 
 
-def candidate_titles(path: str) -> list[Parsed]:
+def _artist_names(artists) -> list[str]:
+    names = {normalize(a) for a in artists}
+    names |= {normalize(part) for a in artists for part in re.split(r"\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?)\s*", a, flags=re.I)}
+    return sorted((n for n in names if n), key=len, reverse=True)
+
+
+def _without_artist(seg: str, names: list[str]) -> str:
+    """"Rohaan (Adame twins remix)" -> "(Adame twins remix)" when the text outside the
+    brackets is only artist names; any other segment comes back unchanged."""
+    outside = normalize(BRACKETS.sub(" ", seg))
+    rest = outside
+    for n in names:
+        rest = re.sub(rf"\b{re.escape(n)}\b", " ", rest)
+    if outside and rest != outside and not set(rest.split()) - JOINERS:
+        return " ".join(f"({g})" for g in BRACKETS.findall(seg))
+    return seg
+
+
+def candidate_titles(path: str, artists=()) -> list[Parsed]:
     """Every way to read a Soulseek filename's " - " parts as the title.
 
     "@@u\\Music\\01. A, B - Song - X Remix 128 - 2A.mp3" -> parses of "A, B - Song - X Remix",
     "Song - X Remix", ... Trying each run of parts avoids guessing which part is the
     artist ("Title - Artist" order works too), but a run never ends before the last
-    version-like part, so "A - Song - X Remix" can't be read as plain "Song".
+    version-like part, so "A - Song - X Remix" can't be read as plain "Song". Also tried:
+    artist-only parts reduced to their brackets ("Title - Artist (Version)") and, for
+    names without " - ", scene-style hyphens ("artist-title_(version)-group").
     """
     name = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0].replace("_", " ")
-    name = TRACKNUM.sub("", name, count=1)
-    segs = []
-    for seg in DASH.split(name.strip()):
-        seg = TRAILING_JUNK.sub(r"\1", seg.strip())
-        bare = normalize(BRACKETS.sub(" ", seg))
-        if bare and JUNK_SEGMENT.match(bare):
-            continue  # "128", "2A", "www.site.com"
-        segs.append(seg)
-    last_version = max((i for i, seg in enumerate(segs) if VERSION.search(normalize(seg))), default=-1)
-    return [parse_title(" - ".join(segs[i:j]))
-            for i in range(len(segs)) for j in range(max(i, last_version) + 1, len(segs) + 1)]
+    name = TRACKNUM.sub("", name, count=1).strip()
+    layouts = [DASH.split(name)]
+    if " - " not in name and "-" in name:
+        layouts.append(SCENE_DASH.split(name))
+    names = _artist_names(artists)
+    out = []
+    for raw in layouts:
+        segs = []
+        for seg in raw:
+            seg = TRAILING_JUNK.sub(r"\1", seg.strip())
+            bare = normalize(BRACKETS.sub(" ", seg))
+            if bare and JUNK_SEGMENT.match(bare):
+                continue  # "128", "2A", "www.site.com"
+            segs.append(seg)
+        variants = [segs]
+        reduced = [r for r in (_without_artist(seg, names) for seg in segs) if r.strip()]
+        if names and reduced != segs:
+            variants.append(reduced)
+        for v in variants:
+            last_version = max((i for i, seg in enumerate(v) if VERSION.search(normalize(seg))), default=-1)
+            out += [parse_title(" - ".join(v[i:j]))
+                    for i in range(len(v)) for j in range(max(i, last_version) + 1, len(v) + 1)]
+    return out
 
 
 def first_artist(artists: list[str]) -> str:
@@ -165,7 +203,7 @@ def accept(artists: list[str], title: str, duration: float | None, path: str, le
     src = parse_title(title)
     if not src.base:
         return None
-    cand = next((c for c in candidate_titles(path) if same_version(c, src)), None)
+    cand = next((c for c in candidate_titles(path, artists) if same_version(c, src)), None)
     if cand is None:
         return None
     if src.length == "extended" and cand.length == "radio":
@@ -190,7 +228,7 @@ def near(artists: list[str], title: str, duration: float | None, path: str, leng
         return False
     src = parse_title(title)
     names = {w for v in src.core for w in v.split() if not re.fullmatch(GENERIC, w)}  # "sidepiece", "guzzk"
-    for c in candidate_titles(path):
+    for c in candidate_titles(path, artists):
         if c.base == src.base and (not names or names & {w for v in c.core for w in v.split()}):
             return True
     return False

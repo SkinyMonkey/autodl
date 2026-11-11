@@ -192,6 +192,7 @@ def test_timeless_playlist_cases():
     assert search_query(["HØST"], "Baghdad Bop") == "host baghdad bop"
     assert search_query(["HØST"], "Baghdad Bop", accents=True) == "høst baghdad bop"
     assert search_query(["Oppidan"], "Nasty VIP 2 (Free Download)") == "oppidan nasty vip"
+    assert search_query([""], "Easy For Them (Adame Twins Remix)") == "easy for them"  # title-only fallback
 
 
 def test_xtnd_and_mixed_labels():
@@ -212,3 +213,16 @@ def test_version_with_or_without_brackets():
     assert not ok(src, "Oppidan - Nasty.wav", 289)
     assert not ok(src, "Oppidan - Nasty (VIP).wav", 289)
     assert not ok(PLAIN, "A - Song (VIP 2).mp3")
+
+
+def test_more_filename_layouts():
+    rohaan = (["Rohaan"], "Easy For Them (Adame Twins Remix)", 138)
+    assert ok(rohaan, "Easy for them - Rohaan (Adame twins remix).wav", 137)  # Title - Artist (Version)
+    assert ok(rohaan, "01-rohaan-easy_for_them_(adame_twins_remix)-wax.mp3", 137)  # scene style
+    assert not ok(rohaan, "01-rohaan-easy_for_them.mp3", 137)
+    assert not ok(rohaan, "Easy for them - Rohaan.wav", 137)
+    altarba = (["Al'Tarba", "Senbeï"], "More Pressure (XTND)", 230)
+    assert ok(altarba, r"@@u\Al'Tarba & Senbei - More Pressure\01 - MORE PRESSURE XTND.mp3", 226)  # unbracketed
+    assert ok((["A"], "Song", 300), "A - Song Extended Mix.mp3", 360)
+    assert not ok(altarba, "Al'Tarba - More Pressure.mp3", 135)
+    assert not ok(PLAIN, "A - Song Remix.mp3")  # an unbracketed version still counts as a version

@@ -37,9 +37,11 @@ BANNED = [
     ["ymca"], ["navy", "in", "the"], ["macho"], ["west", "go"], ["hot", "cop"], ["phone", "sex", "over", "the"],
     ["minaj"], ["government", "hooker"], ["wayne", "lil"], ["mood", "4", "eva"], ["ghosts", "again"], ["purple", "rain"],
 ]
-TRIES = 5  # candidates per track
+TRIES = 8  # candidates per track
+PARALLEL = 3  # candidates downloading at once (different peers); the first good one wins
+QUEUE_WAIT = 5 * 60  # seconds a peer may keep us queued before we try someone else
+STALL = 60  # seconds a started transfer may go without progress
 LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
-STALL = 90  # seconds without progress before giving up on a peer
 TRACK_CAP = 15 * 60
 
 _key = ""
@@ -144,37 +146,71 @@ def _search(text: str) -> list[dict]:
     return responses
 
 
-def _download(user: str, file: dict, staging: Path) -> Path | None:
-    """Fetch one remote file into its own folder under staging; None if the peer fails."""
-    dest = f"t-{secrets.token_hex(6)}"
-    _api("POST", "/transfers/downloads/batches", {
-        "username": user,
-        "files": [{"filename": file["filename"], "size": file["size"]}],
-        "options": {"destination": dest},
-    })
-    quoted = urllib.parse.quote(user, safe="")
-    started = last_move = time.monotonic()
-    seen, t = -1, None
-    while time.monotonic() - started < TRACK_CAP:
+def _transfers() -> dict:
+    """Latest download transfer per (user, remote filename)."""
+    out = {}
+    for user in _api("GET", "/transfers/downloads"):
+        for d in user.get("directories", []):
+            for t in d["files"]:
+                key = (user["username"], t["filename"])
+                if key not in out or t["requestedAt"] > out[key]["requestedAt"]:
+                    out[key] = t
+    return out
+
+
+def _cancel(c: dict) -> None:
+    if c.get("t"):
+        try:
+            _api("DELETE", f"/transfers/downloads/{urllib.parse.quote(c['user'], safe='')}/{c['t']['id']}?remove=true")
+        except OSError:
+            pass  # already gone
+
+
+def _download_first(candidates: list[dict], staging: Path, finish) -> Path | None:
+    """Download up to PARALLEL candidates at once, best first, each into its own folder.
+    The first that completes and passes `finish(path, candidate)` wins; the rest are
+    cancelled. A peer may keep us queued QUEUE_WAIT; a started transfer may stall STALL."""
+    waiting, active, started = list(candidates[:TRIES]), [], time.monotonic()
+    while (waiting or active) and time.monotonic() - started < TRACK_CAP:
+        busy = {a["user"] for a in active}
+        for c in [c for c in waiting if c["user"] not in busy][:PARALLEL - len(active)]:
+            waiting.remove(c)
+            busy.add(c["user"])
+            dest = f"t-{secrets.token_hex(6)}"
+            try:
+                _api("POST", "/transfers/downloads/batches", {
+                    "username": c["user"],
+                    "files": [{"filename": c["file"]["filename"], "size": c["file"]["size"]}],
+                    "options": {"destination": dest},
+                })
+            except OSError:
+                _failed_users.add(c["user"])
+                continue
+            now = time.monotonic()
+            active.append({**c, "dest": staging / dest, "since": now, "moved": now, "bytes": 0, "t": None})
         time.sleep(2)
-        transfers = [
-            t for d in _api("GET", f"/transfers/downloads/{quoted}").get("directories", [])
-            for t in d["files"] if t["filename"] == file["filename"]
-        ]
-        if not transfers:
-            continue
-        t = max(transfers, key=lambda t: t["requestedAt"])
-        if "Completed" in t["state"]:
-            if "Succeeded" not in t["state"]:
-                return None
-            got = [p for p in (staging / dest).rglob("*") if p.is_file()]
-            return got[0] if got else None
-        if t["bytesTransferred"] != seen:
-            seen, last_move = t["bytesTransferred"], time.monotonic()
-        elif time.monotonic() - last_move > STALL:
-            break
-    if t:
-        _api("DELETE", f"/transfers/downloads/{quoted}/{t['id']}?remove=true")
+        transfers, now = _transfers(), time.monotonic()
+        for a in list(active):
+            t = a["t"] = transfers.get((a["user"], a["file"]["filename"])) or a["t"]
+            state = t["state"] if t else ""
+            if "Completed" in state:
+                active.remove(a)
+                got = [p for p in a["dest"].rglob("*") if p.is_file()] if "Succeeded" in state else []
+                path = finish(got[0], a) if got else None
+                if path:
+                    for other in active:
+                        _cancel(other)
+                    return path
+                _failed_users.add(a["user"])  # ranked last for the rest of the run
+                continue
+            if t and t["bytesTransferred"] > a["bytes"]:
+                a["bytes"], a["moved"] = t["bytesTransferred"], now
+            if (a["bytes"] == 0 and now - a["since"] > QUEUE_WAIT) or (a["bytes"] and now - a["moved"] > STALL):
+                active.remove(a)
+                _cancel(a)
+                _failed_users.add(a["user"])
+    for a in active:
+        _cancel(a)
     return None
 
 
@@ -211,9 +247,17 @@ def search_query(artists: list[str], title: str, accents: bool = False) -> str:
 
 
 def soulseek(track: Track, staging: Path) -> Path | None:
-    queries = list(dict.fromkeys(search_query(track.artists, track.title, accents) for accents in (False, True)))
+    # Plain, then with accents, then other artists, then the title alone: each only if the
+    # previous found nothing exact (Sockseek's fallback order). The artist check still applies.
+    others = [search_query([a], track.title) for a in track.artists[1:3]]
+    title_only = search_query([""], track.title)
+    queries = [search_query(track.artists, track.title), search_query(track.artists, track.title, accents=True),
+               *others, *([title_only] if len(title_only.split()) >= 2 else [])]
+    queries = [q for q in dict.fromkeys(queries) if q]
+    if not queries:
+        raise Miss("Soulseek: nothing to search for")
     candidates, near_misses, files = [], {}, 0
-    for query in queries:  # with accents only when the plain spelling found nothing exact
+    for query in queries:  # stop at the first query that finds an exact match
         responses = _search(query)
         for r in responses:
             for f in r["files"]:
@@ -233,12 +277,13 @@ def soulseek(track: Track, staging: Path) -> Path | None:
                     near_misses[name] = f.get("length")
         if candidates:
             break
+    queries = queries[:queries.index(query) + 1]  # for the report: what was actually searched
     if not candidates:
         hint = "; near: " + " | ".join(f"{n} ({s}s)" for n, s in list(near_misses.items())[:3]) if near_misses else ""
         raise Miss(f"Soulseek: no exact MP3 320 or lossless match in {files} files for '{' / '.join(queries)}'{hint}")
-    for c in rank(candidates)[:TRIES]:
-        path = _download(c["user"], c["file"], staging)
-        if path and c["lossless"]:
+
+    def finish(path: Path, c: dict) -> Path | None:
+        if c["lossless"]:
             path = to_mp3_320(path)
         # Re-check with what the file really is: peers often report no bitrate/length.
         if path and is_320_cbr(path) and accept(track.artists, track.title, track.duration,
@@ -246,8 +291,13 @@ def soulseek(track: Track, staging: Path) -> Path | None:
             return path
         if path:
             path.unlink()
-        _failed_users.add(c["user"])  # ranked last for the rest of the run
-    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded as a real 320 CBR of the right length")
+        return None
+
+    got = _download_first(rank(candidates), staging, finish)
+    if got:
+        return got
+    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded (peers queued us too long, "
+               "failed, or the file wasn't a real 320 CBR of the right length)")
 
 
 # --- SoundCloud -------------------------------------------------------------
