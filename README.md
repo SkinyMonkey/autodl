@@ -15,8 +15,9 @@ uv tool install -e .
 ```
 - slskd 0.26.2 (osx-arm64) unzipped in `~/.local/share/autodl/slskd/`. autodl starts and stops
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
-- rbxport: the build with the AppleScript `import` command (`~/Development/projects/rbxport`, branch
-  `applescript-import`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
+- rbxport with the AppleScript `import` command: proposed upstream in
+  [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) (issue #883); until it ships, build
+  `SkinyMonkey/rbxport` branch `feat/applescript-import` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
   **Auto Analysis on** (BPM/grid; rbxport never reads TBPM), folder-drop clash **Replace**.
 
 ## Use
