@@ -201,3 +201,14 @@ def test_xtnd_and_mixed_labels():
     mixed = (["DJ Hybrid"], "Soundboy Surrender (Crossy Remix) [Mixed]", 200)
     assert parse_title("Soundboy Surrender (Crossy Remix - Mixed)").core == {"crossy remix"}
     assert ok(mixed, "DJ Hybrid - Soundboy Surrender (Crossy Remix).mp3", 260)
+
+
+def test_version_with_or_without_brackets():
+    src = (["Oppidan"], "Nasty VIP 2 (Free Download)", 289)
+    assert ok(src, "Oppidan - Nasty (VIP 2).wav", 289)
+    assert ok((["Oppidan"], "Nasty (VIP 2)", 289), "Oppidan - Nasty VIP 2.mp3", 289)
+    assert ok(REMIX, "A - Song X Remix.mp3")
+    # still strict
+    assert not ok(src, "Oppidan - Nasty.wav", 289)
+    assert not ok(src, "Oppidan - Nasty (VIP).wav", 289)
+    assert not ok(PLAIN, "A - Song (VIP 2).mp3")

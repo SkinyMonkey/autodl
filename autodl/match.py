@@ -144,6 +144,14 @@ def primary_artist(artists: list[str]) -> str:
     return normalize(first_artist(artists))
 
 
+def same_version(a: Parsed, b: Parsed) -> bool:
+    """Same title and version, bracketed or not: "Nasty VIP 2" == "Nasty (VIP 2)",
+    but "Song" != "Song (VIP 2)" and "X Remix" != "X Flip"."""
+    def flat(p: Parsed) -> str:
+        return " ".join([p.base, *sorted(p.core)])
+    return (a.base == b.base and a.core == b.core) or flat(a) == flat(b)
+
+
 def _artist_in_path(artists: list[str], path: str) -> bool:
     return bool(artists) and _has(normalize(path.replace("_", " ")), primary_artist(artists))
 
@@ -157,7 +165,7 @@ def accept(artists: list[str], title: str, duration: float | None, path: str, le
     src = parse_title(title)
     if not src.base:
         return None
-    cand = next((c for c in candidate_titles(path) if c.base == src.base and c.core == src.core), None)
+    cand = next((c for c in candidate_titles(path) if same_version(c, src)), None)
     if cand is None:
         return None
     if src.length == "extended" and cand.length == "radio":
