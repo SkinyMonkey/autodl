@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 VERSION = re.compile(
     r"\b(remix|rmx|mix|edit|flip|vip|bootleg|rework|refix|dub|version|mashup|live|acoustic|instrumental|remake|cover|"
-    r"extended|original)\b"
+    r"extended|xtnd|original|mixed)\b"
 )
 NOISE = re.compile(
     r"^(official (music )?(video|audio)|(official )?lyrics?( video)?|visuali[sz]er|hd|hq|4k|"
@@ -27,17 +27,29 @@ TRACKNUM = re.compile(r"^\s*(?:[A-Da-d]?\d{1,3})\s*(?:[.)_-]\s*|\s+)")
 # Filename junk seen on Soulseek: "(X Remix) 128", "(Edit) Dirty 134", "- 2A", "- www.site.com".
 TRAILING_JUNK = re.compile(r"([)\]])(?:\s+(?:\d{2,3}|\d{1,2}[ab]|dirty|clean|explicit))+\s*$", re.I)
 JUNK_SEGMENT = re.compile(r"^(\d{1,3}|\d{1,2}[ab]|.*\b(www|com|net|org)\b.*)$")
-LENGTH_WORDS = {"extended", "radio", "original", "dirty", "clean", "explicit"}  # not part of a version's identity
+LENGTH_WORDS = {"extended", "radio", "original", "dirty", "clean", "explicit", "mixed"}  # not part of a version's identity
 LENGTH_ONLY = {"", "mix", "edit", "version"}
 GENERIC = VERSION.pattern  # words that say "a version" without saying whose
 MIN_SECONDS = 60
 TOLERANCE = 5
 
 
+# Letters NFKD can't split into base + accent: "HØST" must also find "HOST".
+TRANSLIT = str.maketrans({"ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ß": "ss",
+                          "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "þ": "th", "Þ": "TH"})
+
+
+def plain(s: str) -> str:
+    """Accents and special letters spelled out: "HØST Beyoncé" -> "HOST Beyonce"."""
+    s = unicodedata.normalize("NFKD", s.translate(TRANSLIT))
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
 def normalize(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s)
+    s = unicodedata.normalize("NFKD", s.translate(TRANSLIT))
     s = "".join(c for c in s if not unicodedata.combining(c)).lower().replace("&", " and ")
     s = re.sub(r"\brmx\b", "remix", s)
+    s = re.sub(r"\bxtnd\b", "extended", s)
     return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
 
 
@@ -46,6 +58,20 @@ class Parsed:
     base: str
     core: frozenset
     length: str  # "extended" | "radio" | ""
+
+
+def is_tag(inner: str) -> bool:
+    """A bracket that labels the track (version, feat, noise) rather than naming it."""
+    inner = normalize(inner)
+    return inner.split()[:1] in (["feat"], ["ft"], ["featuring"]) or bool(NOISE.match(inner) or VERSION.search(inner))
+
+
+def base_text(title: str) -> str:
+    """The title as written, minus version/feat/noise labels: "( Go Get A DayJob ) [official audio]"
+    -> "Go Get A DayJob"; "Song (X Remix) (feat. B)" -> "Song"; "Song - X Remix" -> "Song"."""
+    s = BRACKETS.sub(lambda m: " " if is_tag(m.group(1)) else f" {m.group(1)} ", PREFIX_NOISE.sub("", title))
+    parts = DASH.split(s.strip())
+    return FEAT.sub("", " ".join([parts[0], *(p for p in parts[1:] if not VERSION.search(normalize(p)))])).strip()
 
 
 def parse_title(title: str) -> Parsed:
@@ -134,12 +160,17 @@ def accept(artists: list[str], title: str, duration: float | None, path: str, le
     cand = next((c for c in candidate_titles(path) if c.base == src.base and c.core == src.core), None)
     if cand is None:
         return None
-    if duration and length and cand.length == src.length:
-        # ponytail: unlabeled/"Original Mix" files are often the long version, so only
-        # a shorter one is suspicious; tagged ones (extended/radio) must be the same length.
+    if src.length == "extended" and cand.length == "radio":
+        return None  # Extended may stand in for a radio edit, never the reverse
+    if duration and length:
         too_short = length < duration - TOLERANCE
-        if too_short or (src.length and length > duration + TOLERANCE):
-            return None
+        if cand.length == src.length:
+            # ponytail: unlabeled/"Original Mix" files are often the long version, so only
+            # a shorter one is suspicious; tagged ones (extended/radio) must be the same length.
+            if too_short or (src.length and length > duration + TOLERANCE):
+                return None
+        elif src.length == "extended" and too_short:
+            return None  # an unlabeled file shorter than the named Extended is another cut
     return cand
 
 

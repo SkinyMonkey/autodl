@@ -80,7 +80,8 @@ def tracks_for(url: str) -> tuple[str, list[Track]]:
     host = urlparse(url).netloc.lower()
     if host not in SOURCES:
         raise SystemExit(f"No source for {host}. Known: {', '.join(SOURCES)}")
-    return SOURCES[host](url)
+    name, tracks = SOURCES[host](url)
+    return name, list({t.id: t for t in tracks}.values())  # a track listed twice is fetched once
 
 
 if __name__ == "__main__":

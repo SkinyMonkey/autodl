@@ -178,3 +178,26 @@ def test_search_query():
     assert search_query(["Asher Postman"], "Walk Away (Nüwa Remix)") == "asher postman walk away"
     assert search_query(["Nüwa"], "Song") == "nuwa song"
     assert search_query(["Nüwa"], "Song", accents=True) == "nüwa song"
+
+
+def test_timeless_playlist_cases():
+    from autodl.providers import search_query
+
+    # whole title in brackets: keep it, drop only noise
+    assert search_query(["S.Murk"], "( Go Get A DayJob ) [official music audio]") == "murk go get dayjob"
+    assert ok((["S.Murk"], "( Go Get A DayJob ) [official music audio]", 198), "S.Murk - Go Get A DayJob.mp3", 198)
+    # letters NFKD can't split
+    assert ok((["HØST"], "Baghdad Bop", 165), "HOST - Baghdad Bop.mp3", 165)
+    assert ok((["HØST"], "Baghdad Bop", 165), "HØST - Baghdad Bop.mp3", 165)
+    assert search_query(["HØST"], "Baghdad Bop") == "host baghdad bop"
+    assert search_query(["HØST"], "Baghdad Bop", accents=True) == "høst baghdad bop"
+    assert search_query(["Oppidan"], "Nasty VIP 2 (Free Download)") == "oppidan nasty vip"
+
+
+def test_xtnd_and_mixed_labels():
+    src = (["Al'Tarba", "Senbeï"], "More Pressure (XTND)", 230)
+    assert ok(src, "Al'Tarba & Senbei - More Pressure (Extended Mix).mp3", 230)
+    assert not ok(src, "Al'Tarba - More Pressure (Radio Edit).mp3", 150)
+    mixed = (["DJ Hybrid"], "Soundboy Surrender (Crossy Remix) [Mixed]", 200)
+    assert parse_title("Soundboy Surrender (Crossy Remix - Mixed)").core == {"crossy remix"}
+    assert ok(mixed, "DJ Hybrid - Soundboy Surrender (Crossy Remix).mp3", 260)

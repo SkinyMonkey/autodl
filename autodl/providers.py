@@ -12,14 +12,13 @@ import subprocess
 import sys
 import threading
 import time
-import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from mutagen.mp3 import MP3, BitrateMode
 
-from .match import FEAT, accept, first_artist, near, rank
+from .match import accept, base_text, first_artist, near, plain, rank
 from .sources import Track
 
 HOME = Path.home() / ".local/share/autodl"
@@ -201,10 +200,9 @@ def search_query(artists: list[str], title: str, accents: bool = False) -> str:
     first artist only, no version/feat words (they cut results to 0 while the exact
     file was there), punctuation -> space, no 1-letter words ("can't" -> "can"),
     lowercase, accents stripped unless asked, server-banned words wildcarded."""
-    base = FEAT.sub("", re.sub(r"[(\[].*?[)\]]", " ", title))
-    q = f"{first_artist(artists)} {base}".lower()
+    q = f"{first_artist(artists)} {base_text(title)}".lower()
     if not accents:
-        q = "".join(c for c in unicodedata.normalize("NFKD", q) if not unicodedata.combining(c))
+        q = plain(q)
     words = [w for w in re.sub(r"[^\w\s]|_", " ", q).split() if len(w) > 1]
     for banned in BANNED:
         if all(b in words for b in banned):
