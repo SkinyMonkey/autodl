@@ -36,7 +36,11 @@ def ytmusic(url: str) -> tuple[str, list[Track]]:
     from ytmusicapi import YTMusic
 
     playlist_id = parse_qs(urlparse(url).query)["list"][0]
-    pl = YTMusic().get_playlist(playlist_id, limit=None)
+    try:
+        pl = YTMusic().get_playlist(playlist_id, limit=None)
+    except KeyError:  # an empty page: private (YTM's default) or deleted; we read logged out
+        raise SystemExit(f"YouTube Music can't see playlist {playlist_id}: it's private or deleted. "
+                         "Set it to Unlisted or Public (playlist › Edit › Privacy) and run again.") from None
     tracks = []
     for t in pl["tracks"]:
         if not t.get("videoId") or t.get("isAvailable") is False:
