@@ -1,0 +1,33 @@
+# autodl
+
+`autodl <playlist url>`: YouTube Music / SoundCloud playlist → exact versions as MP3 320 from Soulseek
+(SoundCloud: uploader's original as fallback) → Mixed In Key → rbxport playlist named after the source.
+
+Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" never matches
+"X Flip" or "X Remix VIP". An Extended Mix of the same version is preferred. Misses are listed in
+`<folder>/autodl-report.csv`. Re-running a URL only fetches what's still missing.
+
+## Setup (once)
+```sh
+security add-generic-password -s autodl-soulseek -a <soulseek username> -w   # prompts for password
+security add-generic-password -s autodl-soundcloud -a oauth -w               # optional: soundcloud.com oauth_token cookie
+uv tool install -e .
+```
+- slskd 0.26.2 (osx-arm64) unzipped in `~/.local/share/autodl/slskd/`. autodl starts and stops
+  it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
+- rbxport: the build with the AppleScript `import` command (`~/Development/projects/rbxport`, branch
+  `applescript-import`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
+  **Auto Analysis on** (BPM/grid; rbxport never reads TBPM), folder-drop clash **Replace**.
+
+## Use
+```sh
+autodl 'https://music.youtube.com/playlist?list=…'
+autodl 'https://soundcloud.com/<user>/sets/<set>'
+autodl --download-only <url>       # skip Mixed In Key + rbxport
+uv run pytest                      # matcher rules
+```
+
+## Extending
+- Source: a function `url -> (name, [Track])` in `autodl/sources.py` plus a `SOURCES` entry.
+- Download provider: a function `(track, staging) -> Path | None` (raise `Miss(reason)`) in
+  `autodl/providers.py`, inserted into `PROVIDERS` in priority order.

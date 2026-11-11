@@ -1,0 +1,179 @@
+"""Strict "is this file the exact version the playlist names?" check.
+
+A title is split into its base ("Song"), its core versions ({"x remix"}) and a
+length tag ("extended" / "radio" / ""). A candidate matches when base and core
+versions are equal, so "Song" never matches "Song (X Remix)" and "X Remix"
+never matches "X Flip" or "X Remix VIP"; only the length tag may differ.
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+VERSION = re.compile(
+    r"\b(remix|rmx|mix|edit|flip|vip|bootleg|rework|refix|dub|version|mashup|live|acoustic|instrumental|remake|cover|"
+    r"extended|original)\b"
+)
+NOISE = re.compile(
+    r"^(official (music )?(video|audio)|(official )?lyrics?( video)?|visuali[sz]er|hd|hq|4k|"
+    r"free (dl|download)|out now|premiere|explicit|clean|remaster(ed)?( \d{4})?|\d{4} remaster(ed)?|"
+    r"\d{4}|[a-z]+ ?\d{2,}|.*\b(www|com|net|org|kbps|320)\b.*)$"  # year, catalog no., site/bitrate junk
+)
+PREFIX_NOISE = re.compile(r"^\s*(premiere|free dl|free download|out now)\s*[:|\-]\s*", re.I)
+FEAT = re.compile(r"\s(feat|ft|featuring)\.?\s.*$", re.I)
+BRACKETS = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+DASH = re.compile(r"\s+-\s+")
+TRACKNUM = re.compile(r"^\s*(?:[A-Da-d]?\d{1,3})\s*(?:[.)_-]\s*|\s+)")
+# Filename junk seen on Soulseek: "(X Remix) 128", "(Edit) Dirty 134", "- 2A", "- www.site.com".
+TRAILING_JUNK = re.compile(r"([)\]])(?:\s+(?:\d{2,3}|\d{1,2}[ab]|dirty|clean|explicit))+\s*$", re.I)
+JUNK_SEGMENT = re.compile(r"^(\d{1,3}|\d{1,2}[ab]|.*\b(www|com|net|org)\b.*)$")
+LENGTH_WORDS = {"extended", "radio", "original", "dirty", "clean", "explicit"}  # not part of a version's identity
+LENGTH_ONLY = {"", "mix", "edit", "version"}
+GENERIC = VERSION.pattern  # words that say "a version" without saying whose
+MIN_SECONDS = 60
+TOLERANCE = 5
+
+
+def normalize(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower().replace("&", " and ")
+    s = re.sub(r"\brmx\b", "remix", s)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+
+
+@dataclass(frozen=True)
+class Parsed:
+    base: str
+    core: frozenset
+    length: str  # "extended" | "radio" | ""
+
+
+def parse_title(title: str) -> Parsed:
+    s = PREFIX_NOISE.sub("", title.replace("_", " "))
+    versions, kept = [], []
+
+    def bracket(m):
+        inner = normalize(m.group(1))
+        if inner.split()[:1] in (["feat"], ["ft"], ["featuring"]) or NOISE.match(inner):
+            return " "
+        if VERSION.search(inner):
+            versions.append(inner)
+            return " "
+        return m.group(0)  # "(Part 2)" is part of the name
+
+    s = BRACKETS.sub(bracket, s)
+    parts = DASH.split(s.strip())
+    for p in parts[1:]:
+        if VERSION.search(normalize(p)):
+            versions.append(normalize(p))
+        else:
+            kept.append(p)
+    base = normalize(FEAT.sub("", " ".join([parts[0], *kept])))
+
+    core, length = set(), ""
+    for v in versions:
+        words = v.split()
+        if "extended" in words:
+            length = "extended"
+        elif "radio" in words and length != "extended":
+            length = "radio"
+        rest = " ".join(w for w in words if w not in LENGTH_WORDS)
+        if rest not in LENGTH_ONLY:
+            core.add(rest)
+    return Parsed(base, frozenset(core), length)
+
+
+def _has(haystack: str, needle: str) -> bool:
+    return bool(needle) and f" {needle} " in f" {haystack} "
+
+
+def candidate_titles(path: str) -> list[Parsed]:
+    """Every way to read a Soulseek filename's " - " parts as the title.
+
+    "@@u\\Music\\01. A, B - Song - X Remix 128 - 2A.mp3" -> parses of "A, B - Song - X Remix",
+    "Song - X Remix", ... Trying each run of parts avoids guessing which part is the
+    artist ("Title - Artist" order works too), but a run never ends before the last
+    version-like part, so "A - Song - X Remix" can't be read as plain "Song".
+    """
+    name = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0].replace("_", " ")
+    name = TRACKNUM.sub("", name, count=1)
+    segs = []
+    for seg in DASH.split(name.strip()):
+        seg = TRAILING_JUNK.sub(r"\1", seg.strip())
+        bare = normalize(BRACKETS.sub(" ", seg))
+        if bare and JUNK_SEGMENT.match(bare):
+            continue  # "128", "2A", "www.site.com"
+        segs.append(seg)
+    last_version = max((i for i, seg in enumerate(segs) if VERSION.search(normalize(seg))), default=-1)
+    return [parse_title(" - ".join(segs[i:j]))
+            for i in range(len(segs)) for j in range(max(i, last_version) + 1, len(segs) + 1)]
+
+
+def first_artist(artists: list[str]) -> str:
+    """First name of the first artist, as written: "Mixed Methods & Roland Clark" -> "Mixed Methods"."""
+    return re.split(r"\s*(?:,|&|\bx\b|\band\b|\bvs\.?|\bfeat\.?|\bft\.?|\bwith\b)\s*", artists[0], flags=re.I)[0]
+
+
+def primary_artist(artists: list[str]) -> str:
+    return normalize(first_artist(artists))
+
+
+def _artist_in_path(artists: list[str], path: str) -> bool:
+    return bool(artists) and _has(normalize(path.replace("_", " ")), primary_artist(artists))
+
+
+def accept(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> Parsed | None:
+    """The parsed candidate when `path` is exactly the track, else None."""
+    if length is not None and length < MIN_SECONDS:
+        return None
+    if not _artist_in_path(artists, path):
+        return None
+    src = parse_title(title)
+    if not src.base:
+        return None
+    cand = next((c for c in candidate_titles(path) if c.base == src.base and c.core == src.core), None)
+    if cand is None:
+        return None
+    if duration and length and cand.length == src.length:
+        # ponytail: unlabeled/"Original Mix" files are often the long version, so only
+        # a shorter one is suspicious; tagged ones (extended/radio) must be the same length.
+        too_short = length < duration - TOLERANCE
+        if too_short or (src.length and length > duration + TOLERANCE):
+            return None
+    return cand
+
+
+def near(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> bool:
+    """Same artist and title at the same length but labelled differently, e.g.
+    "(SIDEPIECE Trap VIP Remix)" for "(SIDEPIECE VIP)": worth listing in the report
+    for a manual check, never downloaded automatically."""
+    if not (duration and length and abs(length - duration) <= TOLERANCE and _artist_in_path(artists, path)):
+        return False
+    src = parse_title(title)
+    names = {w for v in src.core for w in v.split() if not re.fullmatch(GENERIC, w)}  # "sidepiece", "guzzk"
+    for c in candidate_titles(path):
+        if c.base == src.base and (not names or names & {w for v in c.core for w in v.split()}):
+            return True
+    return False
+
+
+LENGTH_RANK = {"extended": 0, "": 1, "radio": 2}
+FAST = 650 * 1024  # bytes/s per speed bucket, as Sockseek buckets upload speed
+
+
+def rank(candidates: list[dict]) -> list[dict]:
+    """Order exact matches, best first (adapted from Sockseek's ResultSorter):
+    peers that failed earlier this run go last, then Extended (user preference),
+    native MP3 over lossless-to-convert, free upload slot, speed bucket, reported 320 over unknown bitrate, reported
+    length, shorter queue, raw speed."""
+    return sorted(candidates, key=lambda c: (
+        c["failed"],
+        LENGTH_RANK[c["length"]],
+        c.get("lossless", False),  # native MP3 320 before a lossless file we'd convert
+        not c["free"],
+        -(c["speed"] // FAST),
+        c["bitrate"] is None,
+        c["secs"] is None,
+        c["queue"],
+        -c["speed"],
+    ))

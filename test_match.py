@@ -1,0 +1,180 @@
+from autodl.match import accept, near, parse_title, rank
+
+REMIX = (["A"], "Song (X Remix)", None)
+PLAIN = (["A"], "Song", None)
+
+
+def ok(src, path, length=None):
+    return accept(*src, path, length) is not None
+
+
+def test_remix_accepts_same_version():
+    for path in [
+        "A - Song (X Remix).mp3",
+        r"@@u\Music\A\01. A - Song (X Extended Remix).mp3",
+        "A - Song (X Remix) (Extended Mix).mp3",
+        "A - Song [X Remix].mp3",
+        "A - Song - X Remix.mp3",
+        "A_-_Song_(X_Remix).mp3",
+        "A - Song (X RMX).mp3",
+        "A - Song (X Remix) (Radio Edit).mp3",
+    ]:
+        assert ok(REMIX, path), path
+
+
+def test_remix_rejects_other_versions():
+    for path in [
+        "A - Song (Original Mix).mp3",
+        "A - Song.mp3",
+        "A - Song (Y Remix).mp3",
+        "A - Song (X Flip).mp3",
+        "A - Song (X Remix VIP).mp3",
+        "A - Song (X Remix) (VIP).mp3",
+        "A - Song (X Bootleg).mp3",
+    ]:
+        assert not ok(REMIX, path), path
+
+
+def test_plain_accepts_original_and_extended():
+    for path in [
+        "A - Song.mp3",
+        "A - Song (Original Mix).mp3",
+        "A - Song (Extended Mix).mp3",
+        "A - Song (Radio Edit).mp3",
+        "A\\Album\\03 Song.mp3",
+        "A - Song (Remastered 2011).mp3",
+        "A - Album - 03 - Song.mp3",  # exact title after the album part
+    ]:
+        assert ok(PLAIN, path), path
+
+
+def test_plain_rejects_versions_and_lookalikes():
+    for path in [
+        "A - Song (X Remix).mp3",
+        "A - Song (VIP).mp3",
+        "A - Song (Live).mp3",
+        "A - Songbird.mp3",
+        "A - Song 2.mp3",
+        "B - Song.mp3",
+        "A - Album - Song 2.mp3",
+    ]:
+        assert not ok(PLAIN, path), path
+
+
+def test_accents_case_and_feat():
+    assert ok((["Beyoncé"], "Halo", None), "beyonce - HALO.mp3")
+    feat = (["A", "B"], "Song (feat. B)", None)
+    assert ok(feat, "A feat. B - Song.mp3")
+    assert ok(feat, "A - Song (feat. B) (Extended Mix).mp3")
+    assert ok((["A & B"], "Song", None), "A and B - Song.mp3")
+
+
+def test_filename_junk_and_numeric_titles():
+    assert ok(REMIX, "A - Song (X Remix) [TRPLM011].mp3")
+    assert ok(PLAIN, "A - Song (2024).mp3")
+    assert ok(PLAIN, "A - Song [www.djsoundtop.com].mp3")
+    assert ok(PLAIN, "A - Song [320 kbps].mp3")
+    assert ok((["Prince"], "1999", None), "Prince - 1999.mp3")
+    assert not ok((["A"], "Song (Part 2)", None), "A - Song (Part 1).mp3")
+
+
+def test_real_world_artist_formats():
+    src = (["Mixed Methods & Roland Clark"], "It Started In Chicago (DONT BLINK Remix)", None)
+    assert ok(src, "Mixed Methods, Roland Clark - It Started In Chicago (DONT BLINK Remix).mp3")
+    assert ok((["Chase"], "Chase the Sun", None), "Chase - Chase the Sun.mp3")
+    assert ok((["A"], "Song", None), "A feat. B - Song.mp3")
+    assert not ok((["A"], "Song", None), "A feat. B - Song (B Remix).mp3")
+
+
+def test_remixer_listed_as_artist_keeps_dash_version():
+    # YouTube Music often lists the remixer among the artists.
+    assert ok((["A", "X"], "Song (X Remix)", None), "A - Song - X Remix.mp3")
+
+
+def test_duration():
+    src = (["A"], "Song", 200)
+    assert not ok(src, "A - Song.mp3", 30)  # snippet
+    assert not ok(src, "A - Song.mp3", 150)  # shorter unlabeled file
+    assert ok(src, "A - Song.mp3", 203)
+    assert ok(src, "A - Song (Original Mix).mp3", 360)  # Beatport original = long
+    assert ok(src, "A - Song (Extended Mix).mp3", 360)
+    tagged = (["A"], "Song (Extended Mix)", 360)
+    assert not ok(tagged, "A - Song (Extended Mix).mp3", 300)
+
+
+def test_noise_dropped_from_source_titles():
+    assert parse_title("Song (Official Video)") == parse_title("Song")
+    assert parse_title("Song [FREE DL]") == parse_title("Song")
+    assert parse_title("Song (X Extended Remix)").core == {"x remix"}
+    assert parse_title("Song (X Extended Remix)").length == "extended"
+
+
+def test_rank_order():
+    def c(name, length="", free=True, speed=0, failed=False, bitrate=320, secs=300, queue=0):
+        return {"name": name, "length": length, "free": free, "speed": speed, "failed": failed,
+                "bitrate": bitrate, "secs": secs, "queue": queue}
+
+    kb = 1024
+    ranked = rank([
+        c("radio", length="radio", speed=2000 * kb),
+        c("failed-ext", length="extended", failed=True, speed=2000 * kb),
+        c("busy", free=False, speed=5000 * kb),
+        c("slow", speed=100 * kb),
+        c("fast", speed=900 * kb),
+        c("fast-nobitrate", speed=900 * kb, bitrate=None),
+        c("fast-nolength", speed=900 * kb, secs=None),
+        c("ext", length="extended", speed=10 * kb),
+        {**c("ext-flac", length="extended", speed=5000 * kb), "lossless": True},
+        {**c("flac", speed=5000 * kb), "lossless": True},
+    ])
+    assert [x["name"] for x in ranked] == [
+        "ext", "ext-flac", "fast", "fast-nolength", "fast-nobitrate", "slow", "busy", "flac", "radio", "failed-ext"]
+
+
+def test_real_soulseek_filenames():
+    # From live search results (experiment 2): BPM/key/site junk, "(Extended)", title-first order.
+    assert ok((["AYYBO"], "I Like Dancing (N.O.Y Remix)", 333),
+              "Meryll, AYYBO - I Like Dancing (N.O.Y Remix) 128 - 2A [www.dj-promo.org].mp3", 332)
+    assert ok((["Dean Turnley"], "Actin' Tough (Olly Watt Edit)", 237),
+              "Dean Turnley - Actin' Tough (Olly Watt Edit) Dirty 134.mp3", 236)
+    assert ok((["Locky", "Luke Dean", "Max Dean"], "Can't Decide", 281),
+              "Max Dean, Luke Dean, Locky - Can't Decide (Extended) 130.mp3", 326)
+    assert ok((["James Hype"], "Wild (Matt Sassari Remix)", 296),
+              "James Hype - Wild (Matt Sassari Extended Remix) - www.electronicfresh.com.mp3")
+    assert ok((["Lil Wayne"], "A Milli (SIDEPIECE VIP)", 201), "A Milli (SIDEPIECE VIP) - Lil Wayne .mp3", 200)
+    # still strict
+    assert not ok((["Lil Wayne"], "A Milli (SIDEPIECE VIP)", 201), "A Milli (SIDEPIECE Trap VIP Remix) - Lil Wayne .mp3", 200)
+    assert not ok((["Dom Dolla"], "Girl$ (Legacy Edit)", 193), "Dom Dolla - Girl$ (Extended).mp3")
+    assert not ok((["Dean Turnley"], "Actin' Tough (Olly Watt Edit)", 237), "Dean Turnley - Actin Tough (Radio Edit).mp3", 159)
+    assert not ok(PLAIN, "A - Song 128.mp3")  # a number in the title is not junk
+    assert not ok(PLAIN, "A - Song - Y Remix.mp3")  # a trailing dash version can't be skipped
+    assert not ok(PLAIN, "Song - Y Remix - A.mp3")
+
+
+def test_near_misses_for_the_report():
+    src = (["Lil Wayne"], "A Milli (SIDEPIECE VIP)", 201)
+    assert near(*src, "A Milli (SIDEPIECE Trap VIP Remix) - Lil Wayne .mp3", 200)
+    assert not near(*src, "03 - Lil Wayne - A Milli.mp3", 221)  # other version, other length
+    assert not near(*src, "Lil Wayne - Lollipop.mp3", 200)
+    other = (["John Summit"], "Lights Go Out (Guzzk Remix)", 292)
+    assert not near(*other, "John Summit - Lights Go Out (Rops & Charles Remix) Dirty 132.mp3", 291)  # other remix
+
+
+def test_dirty_clean_are_not_versions():
+    src = (["Lil Wayne"], "A Milli (SIDEPIECE VIP)", 201)
+    assert ok(src, "Lil Wayne & SIDEPIECE - A Milli (SIDEPIECE VIP Dirty).mp3", 200)
+    assert ok(src, "Lil Wayne - A Milli (SIDEPIECE VIP) (Clean).mp3", 200)
+
+
+def test_search_query():
+    from autodl.providers import search_query
+
+    assert search_query(["Mixed Methods & Roland Clark"], "It Started In Chicago (DONT BLINK Remix)") == "mixed methods it started in chicago"
+    assert search_query(["Locky", "Luke Dean"], "Can't Decide") == "locky can decide"
+    assert search_query(["AYYBO"], "I Like Dancing (N.O.Y Remix)") == "ayybo like dancing"
+    assert search_query(["Dom Dolla"], "Girl$ (Legacy Edit)") == "dom dolla girl"
+    assert search_query(["Lil Wayne"], "A Milli (SIDEPIECE VIP)") == "lil *ayne milli"
+    assert search_query(["A$AP Ferg"], "Shabba (Legacy Remix) (feat. A$AP Rocky)") == "ap ferg shabba"
+    assert search_query(["Asher Postman"], "Walk Away (Nüwa Remix)") == "asher postman walk away"
+    assert search_query(["Nüwa"], "Song") == "nuwa song"
+    assert search_query(["Nüwa"], "Song", accents=True) == "nüwa song"
