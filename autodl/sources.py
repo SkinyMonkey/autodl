@@ -1,7 +1,9 @@
 """Playlist URL -> (playlist name, [Track]). Add a source: one function + one SOURCES entry."""
 
 import json
+import re
 import subprocess
+import urllib.request
 import sys
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
@@ -67,7 +69,31 @@ def soundcloud(url: str) -> tuple[str, list[Track]]:
     return info.get("title") or "SoundCloud", tracks
 
 
+def spotify(url: str) -> tuple[str, list[Track]]:
+    """Public playlists only, read logged out from the embed page (no API app needed).
+    ponytail: the embed lists at most 100 tracks; past that use the Web API with a login."""
+    playlist_id = urlparse(url).path.rstrip("/").split("/")[-1]
+    req = urllib.request.Request(f"https://open.spotify.com/embed/playlist/{playlist_id}",
+                                 headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            html = r.read().decode()
+        data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+        entity = json.loads(data.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+    except (OSError, AttributeError, KeyError, TypeError, json.JSONDecodeError):
+        raise SystemExit(f"Spotify can't show playlist {playlist_id} logged out: it's private or deleted. "
+                         "Make it public (playlist › ⋯ › Make public) and run again.") from None
+    tracks = [Track(t["uri"].split(":")[-1], [a.strip() for a in t["subtitle"].replace("\xa0", " ").split(",")],
+                    t["title"], t["duration"] / 1000 if t.get("duration") else None,
+                    f"https://open.spotify.com/track/{t['uri'].split(':')[-1]}", "spotify")
+              for t in entity["trackList"] if t.get("isPlayable", True)]
+    if len(entity["trackList"]) >= 100:
+        print("note: Spotify's public page lists only the first 100 tracks of this playlist.")
+    return entity["name"], tracks
+
+
 SOURCES = {
+    "open.spotify.com": spotify,
     "music.youtube.com": ytmusic,
     "www.youtube.com": ytmusic,
     "youtube.com": ytmusic,

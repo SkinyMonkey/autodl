@@ -226,3 +226,11 @@ def test_more_filename_layouts():
     assert ok((["A"], "Song", 300), "A - Song Extended Mix.mp3", 360)
     assert not ok(altarba, "Al'Tarba - More Pressure.mp3", 135)
     assert not ok(PLAIN, "A - Song Remix.mp3")  # an unbracketed version still counts as a version
+
+
+def test_spotify_title_styles():
+    assert parse_title("Song - X Remix") == parse_title("Song (X Remix)")
+    assert parse_title("Song - Extended Mix").length == "extended"
+    assert parse_title("Song - Remastered 2011") == parse_title("Song")
+    assert parse_title("Song - 2011 Remaster") == parse_title("Song")
+    assert parse_title("Flower In A Hurricane (feat. SZA) [From GTAVI: Original Score]") == parse_title("Flower In A Hurricane")

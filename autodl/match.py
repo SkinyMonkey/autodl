@@ -16,7 +16,7 @@ VERSION = re.compile(
 )
 NOISE = re.compile(
     r"^(official (music )?(video|audio)|(official )?lyrics?( video)?|visuali[sz]er|hd|hq|4k|"
-    r"free (dl|download)|out now|premiere|explicit|clean|remaster(ed)?( \d{4})?|\d{4} remaster(ed)?|"
+    r"free (dl|download)|out now|premiere|from .+|explicit|clean|remaster(ed)?( \d{4})?|\d{4} remaster(ed)?|"
     r"\d{4}|[a-z]+ ?\d{2,}|.*\b(www|com|net|org|kbps|320)\b.*)$"  # year, catalog no., site/bitrate junk
 )
 PREFIX_NOISE = re.compile(r"^\s*(premiere|free dl|free download|out now)\s*[:|\-]\s*", re.I)
@@ -74,7 +74,7 @@ def base_text(title: str) -> str:
     -> "Go Get A DayJob"; "Song (X Remix) (feat. B)" -> "Song"; "Song - X Remix" -> "Song"."""
     s = BRACKETS.sub(lambda m: " " if is_tag(m.group(1)) else f" {m.group(1)} ", PREFIX_NOISE.sub("", title))
     parts = DASH.split(s.strip())
-    return FEAT.sub("", " ".join([parts[0], *(p for p in parts[1:] if not VERSION.search(normalize(p)))])).strip()
+    return FEAT.sub("", " ".join([parts[0], *(p for p in parts[1:] if not (VERSION.search(normalize(p)) or NOISE.match(normalize(p))))])).strip()
 
 
 def parse_title(title: str) -> Parsed:
@@ -93,6 +93,8 @@ def parse_title(title: str) -> Parsed:
     s = BRACKETS.sub(bracket, s)
     parts = DASH.split(s.strip())
     for p in parts[1:]:
+        if NOISE.match(normalize(p)):
+            continue  # Spotify: "Song - Remastered 2011"
         if VERSION.search(normalize(p)):
             versions.append(normalize(p))
         else:
