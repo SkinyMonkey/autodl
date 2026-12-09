@@ -13,7 +13,7 @@ autodl new-account [name]     # creates a Soulseek login, checks it, stores it i
 security add-generic-password -s autodl-soundcloud -a oauth -w               # optional: soundcloud.com oauth_token cookie
 uv tool install -e .
 ```
-- slskd 0.26.2 (osx-arm64) unzipped in `~/.local/share/autodl/slskd/`. autodl starts and stops
+- slskd 0.26.2 (osx-arm64) in `~/.local/share/autodl/slskd/`: installed automatically on first run (checksum-verified). autodl starts and stops
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
 - rbxport with the AppleScript `import` command: merged upstream in
   [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) on branch `dev`; until a release after

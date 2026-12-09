@@ -2,7 +2,10 @@
 doesn't apply. Raise Miss(reason) when it applies but finds nothing acceptable.
 Add a provider: write the function and put it in PROVIDERS, in priority order."""
 
+import hashlib
+import io
 import json
+import platform
 import os
 import re
 import secrets
@@ -15,6 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from mutagen.mp3 import MP3, BitrateMode
@@ -115,6 +119,26 @@ def _api(method: str, path: str, body=None):
     return json.loads(data) if data else None
 
 
+SLSKD_ZIP = "https://github.com/slskd/slskd/releases/download/0.26.2/slskd-0.26.2-osx-arm64.zip"
+SLSKD_SHA256 = "18d3ebf7760cd93296b61f640c87b383b41a142cd445a04a633d3b596313ef85"  # GitHub's asset digest
+
+
+def install_slskd() -> None:
+    """Fetch the pinned slskd release into SLSKD_BIN's folder; refuse it if the checksum differs."""
+    if (sys.platform, platform.machine()) != ("darwin", "arm64"):
+        raise SystemExit(f"slskd not found at {SLSKD_BIN}: unzip your platform's build from "
+                         "https://github.com/slskd/slskd/releases there.")
+    print(f"Installing slskd 0.26.2 into {SLSKD_BIN.parent}…")
+    with urllib.request.urlopen(SLSKD_ZIP, timeout=120) as r:
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != SLSKD_SHA256:
+        raise SystemExit("The slskd download doesn't match its published checksum; not installing it.")
+    SLSKD_BIN.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        z.extractall(SLSKD_BIN.parent)
+    SLSKD_BIN.chmod(0o755)
+
+
 def start_slskd(staging: Path) -> subprocess.Popen:
     """Start slskd logged in with the Keychain's `autodl-soulseek` account. Caller stops it."""
     global _key
@@ -123,7 +147,7 @@ def start_slskd(staging: Path) -> subprocess.Popen:
         raise SystemExit("No Soulseek username/password in Keychain. Run: "
                          "security add-generic-password -U -s autodl-soulseek -a <username> -w")
     if not SLSKD_BIN.exists():
-        raise SystemExit(f"slskd not found at {SLSKD_BIN} (download slskd-*-osx-arm64.zip and unzip it there).")
+        install_slskd()
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", 5030)) == 0:
             raise SystemExit("Something already listens on 127.0.0.1:5030 (another slskd?); stop it first.")
