@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-from .match import PREFIX_NOISE
+from .match import PREFIX_NOISE, parse_title, primary_artist
 
 
 @dataclass
@@ -107,7 +107,12 @@ def tracks_for(url: str) -> tuple[str, list[Track]]:
     if host not in SOURCES:
         raise SystemExit(f"No source for {host}. Known: {', '.join(SOURCES)}")
     name, tracks = SOURCES[host](url)
-    return name, list({t.id: t for t in tracks}.values())  # a track listed twice is fetched once
+    # A song listed twice is fetched once, even under two ids (Spotify: single + album release).
+    unique = {}
+    for t in tracks:
+        p = parse_title(t.title)
+        unique.setdefault((primary_artist(t.artists) if t.artists else "", p.base, p.core, p.length), t)
+    return name, list(unique.values())
 
 
 if __name__ == "__main__":

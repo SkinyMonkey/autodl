@@ -234,3 +234,16 @@ def test_spotify_title_styles():
     assert parse_title("Song - Remastered 2011") == parse_title("Song")
     assert parse_title("Song - 2011 Remaster") == parse_title("Song")
     assert parse_title("Flower In A Hurricane (feat. SZA) [From GTAVI: Original Score]") == parse_title("Flower In A Hurricane")
+
+
+def test_same_song_listed_twice_is_fetched_once(monkeypatch):
+    from autodl import sources
+    from autodl.sources import Track
+
+    listed = [Track("single", ["Klinical", "Killa P"], "Bury Them", 185, "", "spotify"),
+              Track("album", ["Klinical", "Killa P"], "Bury Them", 185, "", "spotify"),
+              Track("remix", ["Klinical"], "Bury Them (X Remix)", 200, "", "spotify"),
+              Track("single", ["Klinical", "Killa P"], "Bury Them", 185, "", "spotify")]
+    monkeypatch.setitem(sources.SOURCES, "example.com", lambda url: ("P", listed))
+    _, tracks = sources.tracks_for("https://example.com/p")
+    assert [t.id for t in tracks] == ["single", "remix"]
