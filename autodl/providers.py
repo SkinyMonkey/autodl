@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -64,6 +65,42 @@ def keychain(service: str) -> tuple[str, str] | None:
     attrs = subprocess.run(["security", "find-generic-password", "-s", service], capture_output=True, text=True).stdout
     m = re.search(r'"acct"<blob>="(.*)"', attrs)
     return (m.group(1) if m else ""), r.stdout.rstrip("\n")
+
+
+def store_keychain(service: str, account: str, password: str) -> None:
+    """Through `security -i` stdin, so the password never shows in argv / ps."""
+    def q(v: str) -> str:
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    cmd = f"add-generic-password -U -s {q(service)} -a {q(account)} -w {q(password)}\n"
+    subprocess.run(["security", "-i"], input=cmd, text=True, capture_output=True, check=True)
+
+
+def delete_keychain(service: str) -> None:
+    subprocess.run(["security", "delete-generic-password", "-s", service], capture_output=True)
+
+
+def new_account(name: str | None) -> str:
+    """Make a Soulseek login and switch autodl to it. Soulseek registers a new name on its
+    first login, so a successful slskd login proves the account works. The previous login
+    stays in Keychain as `autodl-soulseek-previous`; on failure it stays in use."""
+    user = name or f"autodl-{secrets.token_hex(3)}"
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,30}", user):
+        raise SystemExit("Pick a name of 3-30 letters, digits, '.', '_' or '-'.")
+    old = keychain("autodl-soulseek")
+    delete_keychain("autodl-soulseek")
+    store_keychain("autodl-soulseek", user, secrets.token_urlsafe(18))
+    print(f"Logging in to Soulseek as {user}…")
+    try:
+        stop_slskd(start_slskd(Path(tempfile.mkdtemp(prefix="autodl-"))))
+    except SystemExit:
+        delete_keychain("autodl-soulseek")
+        if old:
+            store_keychain("autodl-soulseek", *old)
+        raise SystemExit(f"Soulseek refused {user} (name taken?): kept the previous account. "
+                         f"See {HOME / 'slskd.log'}") from None
+    if old:
+        store_keychain("autodl-soulseek-previous", *old)
+    return user
 
 
 # --- slskd ------------------------------------------------------------------

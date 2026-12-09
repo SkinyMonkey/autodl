@@ -5,6 +5,7 @@ import csv
 import json
 import re
 import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,8 +87,16 @@ def write_report(folder: Path, results: list[Result]) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="autodl", description=__doc__)
-    ap.add_argument("url", help="YouTube Music or SoundCloud playlist URL")
+    if sys.argv[1:2] == ["new-account"]:
+        ap = argparse.ArgumentParser(prog="autodl new-account",
+                                     description="Create a Soulseek login and make autodl use it.")
+        ap.add_argument("name", nargs="?", help="username (default: autodl-<random>)")
+        user = providers.new_account(ap.parse_args(sys.argv[2:]).name)
+        print(f"Done: autodl now logs in as {user} (password in Keychain item autodl-soulseek).")
+        return
+    ap = argparse.ArgumentParser(prog="autodl", description=__doc__,
+                                 epilog="Also: autodl new-account [name]  (create a Soulseek login and use it)")
+    ap.add_argument("url", help="YouTube Music, SoundCloud or Spotify playlist URL")
     ap.add_argument("--out", type=Path, default=Path.home() / "Music/autodl", help="library root (default ~/Music/autodl)")
     ap.add_argument("--download-only", action="store_true", help="skip Mixed In Key and rbxport")
     args = ap.parse_args()

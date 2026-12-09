@@ -9,7 +9,7 @@ Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" n
 
 ## Setup (once)
 ```sh
-security add-generic-password -s autodl-soulseek -a <soulseek username> -w   # prompts for password
+autodl new-account [name]     # creates a Soulseek login, checks it, stores it in Keychain
 security add-generic-password -s autodl-soundcloud -a oauth -w               # optional: soundcloud.com oauth_token cookie
 uv tool install -e .
 ```
