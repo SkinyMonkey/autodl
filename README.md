@@ -1,6 +1,6 @@
 # autodl
 
-`autodl <playlist url>`: YouTube Music / SoundCloud playlist → exact versions as MP3 320 from Soulseek
+`autodl <playlist url>`: YouTube Music / SoundCloud / Spotify playlist → exact versions as MP3 320 from Soulseek
 (SoundCloud: uploader's original as fallback) → Mixed In Key → rbxport playlist named after the source.
 
 Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" never matches
@@ -15,15 +15,16 @@ uv tool install -e .
 ```
 - slskd 0.26.2 (osx-arm64) unzipped in `~/.local/share/autodl/slskd/`. autodl starts and stops
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
-- rbxport with the AppleScript `import` command: proposed upstream in
-  [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) (issue #883); until it ships, build
-  `SkinyMonkey/rbxport` branch `feat/applescript-import` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
+- rbxport with the AppleScript `import` command: merged upstream in
+  [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) on branch `dev`; until a release after
+  1.10.0 ships, build `chrisle/rbxport` branch `dev` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
   **Auto Analysis on** (BPM/grid; rbxport never reads TBPM), folder-drop clash **Replace**.
 
 ## Use
 ```sh
 autodl 'https://music.youtube.com/playlist?list=…'
 autodl 'https://soundcloud.com/<user>/sets/<set>'
+autodl 'https://open.spotify.com/playlist/…'   # public playlists, first 100 tracks
 autodl --download-only <url>       # skip Mixed In Key + rbxport
 uv run pytest                      # matcher rules
 ```
