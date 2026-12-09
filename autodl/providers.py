@@ -42,7 +42,8 @@ BANNED = [
     ["ymca"], ["navy", "in", "the"], ["macho"], ["west", "go"], ["hot", "cop"], ["phone", "sex", "over", "the"],
     ["minaj"], ["government", "hooker"], ["wayne", "lil"], ["mood", "4", "eva"], ["ghosts", "again"], ["purple", "rain"],
 ]
-TRIES = 8  # candidates per track
+TRIES = 8  # peers per track
+MAX_QUEUE = 500  # peers with a longer upload queue are skipped
 PARALLEL = 3  # candidates downloading at once (different peers); the first good one wins
 QUEUE_WAIT = 5 * 60  # seconds a peer may keep us queued before we try someone else
 STALL = 60  # seconds a started transfer may go without progress
@@ -206,6 +207,19 @@ def _search(text: str) -> list[dict]:
     return responses
 
 
+def pick(ranked: list[dict]) -> tuple[list[dict], dict]:
+    """Best copy per peer, skipping peers whose upload queue is too long to deliver this run
+    (DJ pools queue 5,000-70,000 requests; flooding them earns "Too many files")."""
+    picked, seen, huge = [], set(), {}
+    for c in ranked:
+        if c["queue"] > MAX_QUEUE:
+            huge[c["user"]] = c["queue"]
+        elif c["user"] not in seen:
+            seen.add(c["user"])
+            picked.append(c)
+    return picked, huge
+
+
 def _transfers() -> dict:
     """Latest download transfer per (user, remote filename)."""
     out = {}
@@ -355,9 +369,13 @@ def soulseek(track: Track, staging: Path) -> Path | None:
             path.unlink()
         return None
 
-    got = _download_first(rank(candidates), staging, finish)
+    picked, huge = pick(rank(candidates))
+    got = _download_first(picked, staging, finish)
     if got:
         return got
+    if huge and not picked:
+        queues = ", ".join(f"{u} {q:,}" for u, q in huge.items())
+        raise Miss(f"Soulseek: {len(candidates)} exact matches, all with peers whose queue is too long ({queues}); retry another day")
     raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded (peers queued us too long, "
                "failed, or the file wasn't a real 320 CBR of the right length)")
 

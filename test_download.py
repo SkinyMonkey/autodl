@@ -74,3 +74,12 @@ def test_peer_that_refused_goes_behind_other_peers(monkeypatch, tmp_path):
     pool2 = {"user": "pool", "file": {"filename": "pool.mp3", "size": 2}}
     got = p._download_first([cand("pool"), pool2, cand("other")], tmp_path, finish)
     assert got.name == "other.mp3" and tried == ["pool.mp3", "other.mp3"]  # pool's 2nd copy skipped
+
+
+def test_pick_skips_huge_queues_and_keeps_one_copy_per_peer():
+    def c(user, queue, n=0):
+        return {"user": user, "queue": queue, "file": {"filename": f"{user}{n}.mp3"}}
+
+    picked, huge = p.pick([c("pool", 5523, 1), c("pool", 5523, 2), c("big", 69871), c("small", 39), c("small", 39, 2)])
+    assert [x["file"]["filename"] for x in picked] == ["small0.mp3"]
+    assert huge == {"pool": 5523, "big": 69871}
