@@ -99,10 +99,14 @@ def main() -> None:
     ap.add_argument("url", help="YouTube Music, SoundCloud or Spotify playlist URL")
     ap.add_argument("--out", type=Path, default=Path.home() / "Music/autodl", help="library root (default ~/Music/autodl)")
     ap.add_argument("--download-only", action="store_true", help="skip Mixed In Key and rbxport")
+    ap.add_argument("--no-mik", action="store_true", help="skip Mixed In Key (also skipped when it isn't installed)")
     args = ap.parse_args()
 
+    use_mik = not (args.no_mik or args.download_only) and finish.has_mik()
+    if not (args.no_mik or args.download_only or use_mik):
+        print(f"note: {finish.MIK_APP} isn't installed, so files go to rbxport without it (rbxport detects keys).")
     if not args.download_only:
-        finish.preflight()
+        finish.preflight(use_mik)
 
     name, tracks = tracks_for(args.url)
     folder = args.out / safe(name)
@@ -124,7 +128,7 @@ def main() -> None:
             shutil.rmtree(staging, ignore_errors=True)
 
     new = [r for r in results if r.status == "downloaded"]
-    # "finished" = through Mixed In Key and into rbxport; a --download-only run leaves it False.
+    # "finished" = through Mixed In Key (if used) and into rbxport; a --download-only run leaves it False.
     done.update({r.track.id: {"provider": r.provider, "file": r.file.name, "finished": False} for r in new})
     manifest.write_text(json.dumps(done, indent=1))
     write_report(folder, results)
@@ -134,7 +138,8 @@ def main() -> None:
     pending = [e for e in done.values() if not e["finished"] and (folder / e["file"]).exists()]
     if args.download_only or not pending:
         return
-    finish.mik([folder / e["file"] for e in pending], folder)
+    if use_mik:
+        finish.mik([folder / e["file"] for e in pending], folder)
     finish.rbxport_import(folder)
     for e in pending:
         e["finished"] = True

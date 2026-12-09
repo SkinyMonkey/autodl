@@ -17,7 +17,7 @@ uv tool install -e .
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
 - rbxport with the AppleScript `import` command: merged upstream in
   [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) on branch `dev`; until a release after
-  1.10.0 ships, build `chrisle/rbxport` branch `dev` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** (keeps MIK's keys), **Protect Library off**,
+  1.10.0 ships, build `chrisle/rbxport` branch `dev` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** when using Mixed In Key (keeps its keys), **Protect Library off**,
   **Auto Analysis on** (BPM/grid; rbxport never reads TBPM), folder-drop clash **Replace**.
 
 ## Use
@@ -26,6 +26,7 @@ autodl 'https://music.youtube.com/playlist?list=…'
 autodl 'https://soundcloud.com/<user>/sets/<set>'
 autodl 'https://open.spotify.com/playlist/…'   # public playlists, first 100 tracks
 autodl --download-only <url>       # skip Mixed In Key + rbxport
+autodl --no-mik <url>              # skip Mixed In Key (automatic when it isn't installed)
 uv run pytest                      # matcher rules
 ```
 

@@ -21,7 +21,11 @@ def setting(name: str) -> str:
     return osa(f'tell {RBX} to get value of setting "{name}"')
 
 
-def preflight() -> None:
+def has_mik() -> bool:
+    return subprocess.run(["open", "-Ra", MIK_APP], capture_output=True).returncode == 0
+
+
+def preflight(use_mik: bool) -> None:
     """Stop before downloading anything if rbxport can't take the import afterwards."""
     app = Path(osa(f"POSIX path of (path to {RBX})"))
     if 'code="RbxpImpt"' not in (app / "Contents/Resources/rbxport.sdef").read_text():
@@ -34,7 +38,7 @@ def preflight() -> None:
         raise SystemExit("Quit rekordbox first: rbxport can't edit the library while it runs.")
     if setting("advanced.protectLibrary") == "true":
         raise SystemExit("rbxport › Preferences › Advanced › Protect Library is on: turn it off to allow the import.")
-    if setting("analysis.detectKey") == "true":
+    if use_mik and setting("analysis.detectKey") == "true":
         raise SystemExit("rbxport › Preferences › Analysis › Analyze key is on: turn it off or it replaces Mixed In Key's keys.")
     if setting("analysis.auto") == "false":
         print("note: rbxport Auto Analysis is off, so BPM, beat grid and waveforms wait until you analyse.")
