@@ -92,12 +92,11 @@ def new_account(name: str | None) -> str:
     print(f"Logging in to Soulseek as {user}…")
     try:
         stop_slskd(start_slskd(Path(tempfile.mkdtemp(prefix="autodl-"))))
-    except SystemExit:
+    except SystemExit as e:
         delete_keychain("autodl-soulseek")
         if old:
             store_keychain("autodl-soulseek", *old)
-        raise SystemExit(f"Soulseek refused {user} (name taken?): kept the previous account. "
-                         f"See {HOME / 'slskd.log'}") from None
+        raise SystemExit(f"Couldn't log in as {user}, so the previous account stays in use. Reason: {e}") from None
     if old:
         store_keychain("autodl-soulseek-previous", *old)
     return user
