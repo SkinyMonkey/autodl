@@ -49,10 +49,12 @@ QUEUE_WAIT = 5 * 60  # seconds a peer may keep us queued before we try someone e
 STALL = 60  # seconds a started transfer may go without progress
 LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
 TRACK_CAP = 15 * 60
+STRIKES = 2  # files a peer failed to deliver before we drop it for the run (Sockseek's rule)
 
 _key = ""
 _search_lock = threading.Lock()
-_failed_users: set[str] = set()
+_failed_users: set[str] = set()  # ranked last: refused, queued us too long, or failed once
+_strikes: dict[str, set[str]] = {}  # user -> files that came back bad or that their client failed
 _last_search = 0.0
 
 
@@ -207,11 +209,24 @@ def _search(text: str) -> list[dict]:
     return responses
 
 
+def dropped(user: str) -> bool:
+    return len(_strikes.get(user, ())) >= STRIKES
+
+
+def _strike(c: dict) -> None:
+    """One bad file can be a stale share; the same peer failing a second file is the peer."""
+    _failed_users.add(c["user"])
+    _strikes.setdefault(c["user"], set()).add(c["file"]["filename"])
+
+
 def pick(ranked: list[dict]) -> tuple[list[dict], dict]:
     """Best copy per peer, skipping peers whose upload queue is too long to deliver this run
-    (DJ pools queue 5,000-70,000 requests; flooding them earns "Too many files")."""
+    (DJ pools queue 5,000-70,000 requests; flooding them earns "Too many files") and peers
+    dropped after repeated failures."""
     picked, seen, huge = [], set(), {}
     for c in ranked:
+        if dropped(c["user"]):
+            continue
         if c["queue"] > MAX_QUEUE:
             huge[c["user"]] = c["queue"]
         elif c["user"] not in seen:
@@ -248,7 +263,7 @@ def _download_first(candidates: list[dict], staging: Path, finish) -> Path | Non
     while (waiting or active) and time.monotonic() - started < TRACK_CAP:
         busy = {a["user"] for a in active}
         # A peer that just refused or failed (e.g. "Too many files") goes behind everyone else.
-        waiting.sort(key=lambda c: c["user"] in _failed_users)
+        waiting = sorted((c for c in waiting if not dropped(c["user"])), key=lambda c: c["user"] in _failed_users)
         for c in [c for c in waiting if c["user"] not in busy][:PARALLEL - len(active)]:
             waiting.remove(c)
             busy.add(c["user"])
@@ -277,7 +292,10 @@ def _download_first(candidates: list[dict], staging: Path, finish) -> Path | Non
                     for other in active:
                         _cancel(other)
                     return path
-                _failed_users.add(a["user"])  # ranked last for the rest of the run
+                if got or "failed by remote" in (t.get("exception") or ""):
+                    _strike(a)  # bad file, or the peer's client can't send what it lists
+                else:  # refused or connection dropped: says little about the peer
+                    _failed_users.add(a["user"])
                 continue
             if t and t["bytesTransferred"] > a["bytes"]:
                 a["bytes"], a["moved"] = t["bytesTransferred"], now

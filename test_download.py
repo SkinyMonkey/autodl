@@ -10,22 +10,23 @@ def fake_slskd(monkeypatch, tmp_path, ready_at):
     monkeypatch.setattr(p.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(p.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(p, "_failed_users", set())
+    monkeypatch.setattr(p, "_strikes", {})
 
     def api(method, path, body=None):
         if method == "POST":
-            dests[body["username"]] = (body["options"]["destination"], clock[0])
+            dests[body["username"]] = (body["options"]["destination"], clock[0], body["files"][0]["filename"])
             return {}
         if method == "DELETE":
             cancelled.append(path.split("/")[-2])
             return None
         files = []
-        for user, (dest, since) in dests.items():
+        for user, (dest, since, name) in dests.items():
             done = ready_at[user] is not None and clock[0] - since >= ready_at[user]
             if done:
                 (tmp_path / dest).mkdir(exist_ok=True)
-                (tmp_path / dest / f"{user}.mp3").write_text("x")
+                (tmp_path / dest / name).write_text("x")
             files.append({"username": user, "directories": [{"files": [{
-                "id": user, "filename": f"{user}.mp3", "requestedAt": "1",
+                "id": user, "filename": name, "requestedAt": "1",
                 "state": "Completed, Succeeded" if done else "Queued, Remotely",
                 "bytesTransferred": 10 if done else 0}]}]})
         return files
@@ -83,3 +84,15 @@ def test_pick_skips_huge_queues_and_keeps_one_copy_per_peer():
     picked, huge = p.pick([c("pool", 5523, 1), c("pool", 5523, 2), c("big", 69871), c("small", 39), c("small", 39, 2)])
     assert [x["file"]["filename"] for x in picked] == ["small0.mp3"]
     assert huge == {"pool": 5523, "big": 69871}
+
+
+def test_peer_is_dropped_after_failing_two_different_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "PARALLEL", 1)
+    fake_slskd(monkeypatch, tmp_path, {"bad": 5, "good": 5})
+    reject_bad = lambda path, c: None if c["user"] == "bad" else path
+    assert p._download_first([cand("bad"), cand("good")], tmp_path, reject_bad).name == "good.mp3"
+    assert not p.dropped("bad")  # one bad file can be a stale share
+    bad2 = {"user": "bad", "file": {"filename": "bad2.mp3", "size": 1}}
+    assert p._download_first([bad2], tmp_path, reject_bad) is None
+    assert p.dropped("bad") and p.pick([{**cand("bad"), "queue": 0}]) == ([], {})
+
