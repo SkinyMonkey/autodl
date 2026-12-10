@@ -10,7 +10,7 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-14  # arm64
+    runs-on: macos-latest  # Apple Silicon
     permissions:
       contents: write  # gh release create
     steps:

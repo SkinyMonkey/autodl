@@ -22,7 +22,7 @@ installed) are downloaded on first use, latest version. Mixed In Key is optional
 
 Releases are built by `.github/workflows/release.yml`: push a tag `v*` to publish one, or run the
 workflow by hand for a test build. `./build-app.sh` builds the same `.dmg` locally.
-Not yet: Intel Macs (add a `macos-13` job with slskd's osx-x64 build), Windows/Linux, a custom icon.
+Not yet: Intel Macs (an Intel runner job with slskd's osx-x64 build), Windows/Linux, a custom icon.
 
 Slow peers: when a track's only copies sit with peers whose upload queue is huge (DJ pools) or who
 keep us queued past 5 minutes, autodl leaves one request in a queue and finishes everything else.
