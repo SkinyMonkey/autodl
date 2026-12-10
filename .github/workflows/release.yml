@@ -18,7 +18,7 @@ jobs:
       UV_PYTHON_PREFERENCE: only-managed  # uv's own Python ships Tk; the runner's Homebrew one doesn't
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync
       - run: uv run pytest -q
       - run: ./build-app.sh
