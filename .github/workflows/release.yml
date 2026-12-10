@@ -17,14 +17,14 @@ jobs:
       UV_PYTHON: "3.12.11"  # the build tested locally
       UV_PYTHON_PREFERENCE: only-managed  # uv's own Python ships Tk; the runner's Homebrew one doesn't
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
       - run: uv sync
       - run: uv run pytest -q
       - run: ./build-app.sh
       - name: Smoke test the bundle
         run: env -i HOME="$HOME" PATH=/usr/bin:/bin dist/autodl.app/Contents/MacOS/autodl cli --help
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: autodl-macos-arm64
           path: dist/autodl-macos-arm64.dmg
