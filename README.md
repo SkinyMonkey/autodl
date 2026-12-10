@@ -6,6 +6,23 @@
 Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" never matches
 "X Flip" or "X Remix VIP". An Extended Mix of the same version is preferred. Misses are listed in
 `<folder>/autodl-report.csv`. Re-running a URL only fetches what's still missing.
+With **Prefer FLAC** (`--flac`), lossless copies come first and are kept as FLAC (WAV/AIFF converted);
+MP3 320 is the fallback. Off, it's MP3 320 only (lossless downloads converted to MP3 320).
+
+## The app (no install needed)
+1. Download `autodl-macos-arm64.dmg` from the latest
+   [Release](https://github.com/SkinyMonkey/autodl/releases/latest) (Apple Silicon Macs).
+2. Open it and drag **autodl** into Applications.
+3. The first time, right-click autodl › **Open** › Open (it isn't notarized by Apple).
+
+Paste a playlist link and press **Run**. The window shows each track as it goes, the report, and
+your past playlists (**Run again** fetches what's still missing). The first launch creates a random
+Soulseek account for you. Python and ffmpeg are inside the app; slskd and rbxport (if it isn't
+installed) are downloaded on first use, latest version. Mixed In Key is optional.
+
+Releases are built by `.github/workflows/release.yml`: push a tag `v*` to publish one, or run the
+workflow by hand for a test build. `./build-app.sh` builds the same `.dmg` locally.
+Not yet: Intel Macs (add a `macos-13` job with slskd's osx-x64 build), Windows/Linux, a custom icon.
 
 Slow peers: when a track's only copies sit with peers whose upload queue is huge (DJ pools) or who
 keep us queued past 5 minutes, autodl leaves one request in a queue and finishes everything else.
@@ -20,11 +37,12 @@ autodl new-account [name]     # creates a Soulseek login, checks it, stores it i
 security add-generic-password -s autodl-soundcloud -a oauth -w               # optional: soundcloud.com oauth_token cookie
 uv tool install -e .
 ```
-- slskd 0.26.2 (osx-arm64) in `~/.local/share/autodl/slskd/`: installed automatically on first run (checksum-verified). autodl starts and stops
+- slskd in `~/.local/share/autodl/slskd/`: the latest release, installed on first run and checked against
+  the SHA-256 GitHub publishes. Delete that folder to get a newer one. autodl starts and stops
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
-- rbxport with the AppleScript `import` command: merged upstream in
-  [chrisle/rbxport#884](https://github.com/chrisle/rbxport/pull/884) on branch `dev`; until a release after
-  1.10.0 ships, build `chrisle/rbxport` branch `dev` (`pnpm tauri build --bundles app`). Preferences: **Analyze key off** when using Mixed In Key (keeps its keys), **Protect Library off**,
+- rbxport 1.11.0 or later (it has the AppleScript `import` command). If it isn't installed, autodl
+  downloads the latest from rbxport's update feed into /Applications, only if Apple confirms it is
+  notarized and signed by rbxport's developer. Preferences: **Analyze key off** when using Mixed In Key (keeps its keys), **Protect Library off**,
   **Auto Analysis on** (BPM/grid; rbxport never reads TBPM), folder-drop clash **Replace**.
 
 ## Use
@@ -34,6 +52,8 @@ autodl 'https://soundcloud.com/<user>/sets/<set>'
 autodl 'https://open.spotify.com/playlist/…'   # public playlists, first 100 tracks
 autodl --download-only <url>       # skip Mixed In Key + rbxport
 autodl --no-mik <url>              # skip Mixed In Key (automatic when it isn't installed)
+autodl --flac <url>                # prefer lossless (kept as FLAC), MP3 320 when there's none
+autodl ui                          # the window, from source
 uv run pytest                      # matcher rules
 ```
 
