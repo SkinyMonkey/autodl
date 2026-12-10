@@ -7,7 +7,7 @@ rm -rf build dist
 
 # uv's Python looks for Tcl/Tk in the venv; PyInstaller's Tk hook needs the real location.
 base=$(uv run python -c "import sys; print(sys.base_prefix)")
-export TCL_LIBRARY="$base/lib/tcl8.6" TK_LIBRARY="$base/lib/tk8.6"
+export TCL_LIBRARY="$(ls -d "$base"/lib/tcl[89].* | tail -1)" TK_LIBRARY="$(ls -d "$base"/lib/tk[89].* | tail -1)"
 
 uv run --with pyinstaller pyinstaller --noconfirm --windowed --name autodl \
   --osx-bundle-identifier com.skinymonkey.autodl \

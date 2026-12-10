@@ -285,9 +285,9 @@ class App:
 
 def main() -> None:
     if not getattr(sys, "frozen", False):  # uv's Python looks for Tcl in the venv, not where it lives
-        for var, lib in (("TCL_LIBRARY", "tcl8.6"), ("TK_LIBRARY", "tk8.6")):
-            if (path := Path(sys.base_prefix) / "lib" / lib).exists():
-                os.environ.setdefault(var, str(path))
+        for var, lib in (("TCL_LIBRARY", "tcl[89].*"), ("TK_LIBRARY", "tk[89].*")):
+            if found := sorted((Path(sys.base_prefix) / "lib").glob(lib)):
+                os.environ.setdefault(var, str(found[-1]))
     root = tk.Tk()
     App(root)
     root.mainloop()
