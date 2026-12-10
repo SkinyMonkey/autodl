@@ -23,6 +23,7 @@ from pathlib import Path
 
 import imageio_ffmpeg
 import mutagen
+import yt_dlp
 from mutagen.mp3 import MP3, BitrateMode
 
 from .match import accept, base_text, first_artist, near, plain, rank
@@ -168,6 +169,7 @@ def start_slskd(staging: Path) -> subprocess.Popen:
         if s.connect_ex(("127.0.0.1", 5030)) == 0:
             raise SystemExit("Something already listens on 127.0.0.1:5030 (another slskd?); stop it first.")
     _key = secrets.token_urlsafe(32)  # fresh per run, never written anywhere
+    SHARED.mkdir(exist_ok=True)
     (staging / ".incomplete").mkdir(parents=True, exist_ok=True)
     env = {
         **os.environ,
@@ -489,18 +491,19 @@ def soundcloud_original(track: Track, staging: Path) -> Path | None:
     if not keychain("autodl-soundcloud"):
         raise Miss("SoundCloud: no oauth token in Keychain (autodl-soundcloud), original not tried")
     out = staging / f"sc-{secrets.token_hex(6)}"
-    # The token reaches yt-dlp through --netrc-cmd so it never shows in `ps`.
-    netrc = ("printf 'machine soundcloud login oauth password %s\\n' "
-             "\"$(security find-generic-password -s autodl-soundcloud -w)\"")
-    r = subprocess.run(
-        [sys.executable, "-m", "yt_dlp", "-f", "download", "--netrc-cmd", netrc, "--no-warnings", "--no-progress",
-         "-o", str(out / "%(title)s.%(ext)s"), "--print", "after_move:filepath", track.url],
-        capture_output=True, text=True,
-    )
-    if r.returncode != 0:
+    # In-process, so the token never shows in `ps` and it works inside the app bundle.
+    opts = {"format": "download", "username": "oauth", "password": keychain("autodl-soundcloud")[1],
+            "outtmpl": str(out / "%(title)s.%(ext)s"), "quiet": True, "no_warnings": True, "noprogress": True}
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.extract_info(track.url, download=True)
+    except yt_dlp.utils.DownloadError:
         shutil.rmtree(out, ignore_errors=True)
+        raise Miss("SoundCloud: uploader did not enable downloads") from None
+    files = [p for p in out.rglob("*") if p.is_file()]
+    if not files:
         raise Miss("SoundCloud: uploader did not enable downloads")
-    return Path(r.stdout.strip().splitlines()[-1])
+    return files[0]
 
 
 PROVIDERS = [soulseek, soundcloud_original]

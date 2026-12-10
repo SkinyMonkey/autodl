@@ -2,9 +2,7 @@
 
 import json
 import re
-import subprocess
 import urllib.request
-import sys
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
@@ -57,9 +55,13 @@ def ytmusic(url: str) -> tuple[str, list[Track]]:
 
 
 def soundcloud(url: str) -> tuple[str, list[Track]]:
-    out = subprocess.run([sys.executable, "-m", "yt_dlp", "-J", "--skip-download", "--no-warnings", url],
-                         capture_output=True, text=True, check=True).stdout
-    info = json.loads(out)
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:  # in-process: works inside the app
+            info = ydl.extract_info(url, download=False)
+    except yt_dlp.utils.DownloadError:
+        raise SystemExit(f"SoundCloud can't show {url}: check the link, and that the set is public.") from None
     tracks = []
     for e in info.get("entries") or [info]:
         if not e:

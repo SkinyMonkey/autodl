@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-autodl = "autodl.__main__:main"
+autodl = "autodl.cli:main"
 
 [dependency-groups]
 dev = ["pytest"]
