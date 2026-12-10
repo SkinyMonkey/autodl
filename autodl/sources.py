@@ -19,6 +19,7 @@ class Track:
     duration: float | None
     url: str
     source: str
+    released: str | None = None  # YYYY-MM-DD when the source gives it with the playlist
 
     @property
     def label(self) -> str:
@@ -65,21 +66,27 @@ def soundcloud(url: str) -> tuple[str, list[Track]]:
             continue  # private/removed
         fallback = e.get("artists") or [e.get("uploader") or ""]
         artists, title = (fallback, e["title"]) if e.get("artists") else split_artist(e["title"], fallback)
-        tracks.append(Track(str(e["id"]), artists, title, e.get("duration"), e["webpage_url"], "soundcloud"))
+        date = e.get("release_date") or e.get("upload_date")  # YYYYMMDD
+        tracks.append(Track(str(e["id"]), artists, title, e.get("duration"), e["webpage_url"], "soundcloud",
+                            f"{date[:4]}-{date[4:6]}-{date[6:]}" if date else None))
     return info.get("title") or "SoundCloud", tracks
+
+
+def _spotify_embed(kind: str, id: str) -> dict:
+    """The entity JSON of open.spotify.com/embed/<kind>/<id>, as a logged-out browser sees it."""
+    req = urllib.request.Request(f"https://open.spotify.com/embed/{kind}/{id}", headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        html = r.read().decode()
+    data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+    return json.loads(data.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
 
 
 def spotify(url: str) -> tuple[str, list[Track]]:
     """Public playlists only, read logged out from the embed page (no API app needed).
     ponytail: the embed lists at most 100 tracks; past that use the Web API with a login."""
     playlist_id = urlparse(url).path.rstrip("/").split("/")[-1]
-    req = urllib.request.Request(f"https://open.spotify.com/embed/playlist/{playlist_id}",
-                                 headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            html = r.read().decode()
-        data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
-        entity = json.loads(data.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+        entity = _spotify_embed("playlist", playlist_id)
     except (OSError, AttributeError, KeyError, TypeError, json.JSONDecodeError):
         raise SystemExit(f"Spotify can't show playlist {playlist_id} logged out: it's private or deleted. "
                          "Make it public (playlist › ⋯ › Make public) and run again.") from None
@@ -90,6 +97,22 @@ def spotify(url: str) -> tuple[str, list[Track]]:
     if len(entity["trackList"]) >= 100:
         print("note: Spotify's public page lists only the first 100 tracks of this playlist.")
     return entity["name"], tracks
+
+
+def release_date(track: Track) -> str | None:
+    """YYYY-MM-DD the track came out, fetched per track for sources whose playlists lack it.
+    YouTube gives the upload date: the release for new tracks, later for re-uploads of old ones."""
+    if track.released:
+        return track.released
+    try:
+        if track.source == "spotify":
+            return _spotify_embed("track", track.id)["releaseDate"]["isoString"][:10]
+        if track.source == "youtube":
+            from ytmusicapi import YTMusic
+            return YTMusic().get_song(track.id)["microformat"]["microformatDataRenderer"]["uploadDate"][:10]
+    except Exception:  # a date is a nice-to-have; never fail the run over it
+        return None
+    return None
 
 
 SOURCES = {

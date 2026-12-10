@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sys
+from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +14,10 @@ from pathlib import Path
 import mutagen
 
 from . import finish, providers
-from .sources import Track, tracks_for
+from .sources import Track, release_date, tracks_for
 
 WORKERS = 4
+NEW_RELEASE = 30  # days: a missing track younger than this is likely just not shared yet
 
 
 @dataclass
@@ -25,6 +27,7 @@ class Result:
     provider: str = ""
     file: Path | None = None
     reason: str = ""
+    released: str | None = None
 
 
 def safe(name: str) -> str:
@@ -80,10 +83,21 @@ def fetch(track: Track, staging: Path, folder: Path) -> Result:
 def write_report(folder: Path, results: list[Result]) -> None:
     with open(folder / "autodl-report.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["artist", "title", "status", "provider", "file", "reason", "url"])
+        w.writerow(["artist", "title", "status", "provider", "file", "released", "reason", "url"])
         for r in results:
             w.writerow([", ".join(r.track.artists), r.track.title, r.status, r.provider,
-                        r.file.name if r.file else "", r.reason, r.track.url])
+                        r.file.name if r.file else "", r.released or "", r.reason, r.track.url])
+
+
+def note_new_releases(results: list[Result]) -> None:
+    """Tag tracks we couldn't get that came out recently: retrying in a few days usually works."""
+    today = date.today()
+    for r in results:
+        if r.status == "missing" and r.released is None:
+            r.released = release_date(r.track)
+            if r.released and (age := (today - date.fromisoformat(r.released)).days) < NEW_RELEASE:
+                retry = date.fromisoformat(r.released) + timedelta(days=NEW_RELEASE)
+                r.reason = f"new release ({age} days old), likely shared more widely by {retry}; {r.reason}"
 
 
 def main() -> None:
@@ -131,6 +145,7 @@ def main() -> None:
     # "finished" = through Mixed In Key (if used) and into rbxport; a --download-only run leaves it False.
     done.update({r.track.id: {"provider": r.provider, "file": r.file.name, "finished": False} for r in new})
     manifest.write_text(json.dumps(done, indent=1))
+    note_new_releases(results)
     write_report(folder, results)
 
     missing = [r for r in results if r.status == "missing"]
