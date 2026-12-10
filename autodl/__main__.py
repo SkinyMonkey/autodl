@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sys
+import time
 from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -18,15 +19,17 @@ from .sources import Track, release_date, tracks_for
 
 WORKERS = 4
 NEW_RELEASE = 30  # days: a missing track younger than this is likely just not shared yet
+WAIT_POLL = 30  # seconds between checks of the queued downloads at the end of a run
 
 
 @dataclass
 class Result:
     track: Track
-    status: str  # downloaded | missing | already
+    status: str  # downloaded | missing | already | waiting
     provider: str = ""
     file: Path | None = None
     reason: str = ""
+    parked: dict | None = None  # waiting: the queued Soulseek transfer
     released: str | None = None
 
 
@@ -59,11 +62,22 @@ def fill_tags(path: Path, track: Track) -> None:
         pass  # easy tags unsupported for this format (e.g. WAV): rbxport falls back to the filename
 
 
+def place_file(got: Path, track: Track, folder: Path) -> Path:
+    final = unique(folder / f"{safe(track.label)}{got.suffix.lower()}")
+    shutil.move(got, final)
+    fill_tags(final, track)
+    return final
+
+
 def fetch(track: Track, staging: Path, folder: Path) -> Result:
-    reasons = []
+    reasons, waiting = [], None
     for provider in providers.PROVIDERS:
         try:
             got = provider(track, staging)
+        except providers.Waiting as w:
+            waiting = w
+            reasons.append(str(w))
+            continue
         except providers.Miss as miss:
             reasons.append(str(miss))
             continue
@@ -71,11 +85,13 @@ def fetch(track: Track, staging: Path, folder: Path) -> Result:
             reasons.append(f"{provider.__name__}: {type(e).__name__}: {e}")
             continue
         if got:
-            final = unique(folder / f"{safe(track.label)}{got.suffix.lower()}")
-            shutil.move(got, final)
-            fill_tags(final, track)
+            if waiting:
+                providers.cancel(waiting.parked)
             print(f"  ✓ {track.label}  [{provider.__name__}]")
-            return Result(track, "downloaded", provider.__name__, final)
+            return Result(track, "downloaded", provider.__name__, place_file(got, track, folder))
+    if waiting:
+        print(f"  … {track.label}: {waiting}")
+        return Result(track, "waiting", "soulseek", reason="; ".join(reasons), parked=waiting.parked)
     print(f"  ✗ {track.label}: {'; '.join(reasons) or 'no provider for this source'}")
     return Result(track, "missing", reason="; ".join(reasons))
 
@@ -93,11 +109,76 @@ def note_new_releases(results: list[Result]) -> None:
     """Tag tracks we couldn't get that came out recently: retrying in a few days usually works."""
     today = date.today()
     for r in results:
-        if r.status == "missing" and r.released is None:
+        if r.status in ("missing", "waiting") and r.released is None:
             r.released = release_date(r.track)
             if r.released and (age := (today - date.fromisoformat(r.released)).days) < NEW_RELEASE:
                 retry = date.fromisoformat(r.released) + timedelta(days=NEW_RELEASE)
                 r.reason = f"new release ({age} days old), likely shared more widely by {retry}; {r.reason}"
+
+
+class Library:
+    """The playlist folder, its manifest, and the finish step (Mixed In Key, rbxport)."""
+
+    def __init__(self, folder: Path, use_mik: bool, download_only: bool):
+        self.folder, self.use_mik, self.download_only = folder, use_mik, download_only
+        self.manifest = folder / ".autodl.json"
+        self.done = json.loads(self.manifest.read_text()) if self.manifest.exists() else {}
+
+    def finish(self, new: list[Result]) -> None:
+        # "finished" = through Mixed In Key (if used) and into rbxport; a --download-only run leaves it False.
+        self.done.update({r.track.id: {"provider": r.provider, "file": r.file.name, "finished": False} for r in new})
+        self.manifest.write_text(json.dumps(self.done, indent=1))
+        pending = [e for e in self.done.values() if not e["finished"] and (self.folder / e["file"]).exists()]
+        if self.download_only or not pending:
+            return
+        if self.use_mik:
+            finish.mik([self.folder / e["file"] for e in pending], self.folder)
+        finish.rbxport_import(self.folder)
+        for e in pending:
+            e["finished"] = True
+        self.manifest.write_text(json.dumps(self.done, indent=1))
+
+
+def wait_for_queued(results: list[Result], lib: Library) -> None:
+    """Tracks whose only copy sits in a slow peer's queue: show where we stand, and if asked,
+    keep slskd running and finish each one as it arrives (Ctrl-C stops waiting)."""
+    pending = [r for r in results if r.status == "waiting"]
+
+    def collect() -> list[Result]:
+        arrived = []
+        for a, path in providers.check_parked([r.parked for r in pending]):
+            r = next(r for r in pending if r.parked is a)
+            pending.remove(r)
+            if path:
+                r.status, r.file, r.reason = "downloaded", place_file(path, r.track, lib.folder), ""
+                print(f"  ✓ {r.track.label}  [soulseek, from {a['user']}'s queue]")
+                arrived.append(r)
+            else:
+                r.status, r.reason = "missing", f"{r.reason}; {a['user']} refused or failed it"
+        return arrived
+
+    time.sleep(5)  # refusals ("Too many files") come back within seconds of asking
+    lib.finish(collect())
+    for user in sorted(providers._full_users):
+        took = sum(r.parked["user"] == user for r in pending)
+        print(f"note: {user} refused some requests with 'Too many files': it holds {took} of ours, its per-user cap.")
+    if not pending:
+        return
+    print(f"\n{len(pending)} tracks are queued with slow peers:")
+    for r in pending:
+        where = providers.place(r.parked)
+        print(f"  {r.track.label}: {r.parked['user']}, place {where if where is not None else '?'}"
+              f" (their queue {r.parked['queue']:,})")
+    if not sys.stdin.isatty() or input("Keep autodl running until they arrive? [y/N] ").strip().lower() != "y":
+        return
+    print("Waiting; each track goes through the finish step as it lands. Ctrl-C stops waiting.")
+    try:
+        while pending:
+            time.sleep(WAIT_POLL)
+            if arrived := collect():
+                lib.finish(arrived)
+    except KeyboardInterrupt:
+        print(f"\nStopped waiting; {len(pending)} still queued are left for the next run.")
 
 
 def main() -> None:
@@ -125,40 +206,30 @@ def main() -> None:
     name, tracks = tracks_for(args.url)
     folder = args.out / safe(name)
     folder.mkdir(parents=True, exist_ok=True)
-    manifest = folder / ".autodl.json"
-    done = json.loads(manifest.read_text()) if manifest.exists() else {}
-    todo = [t for t in tracks if t.id not in done]
+    lib = Library(folder, use_mik, args.download_only)
+    todo = [t for t in tracks if t.id not in lib.done]
     print(f"{name}: {len(tracks)} tracks, {len(todo)} to fetch → {folder}")
 
-    results = [Result(t, "already", done[t.id]["provider"]) for t in tracks if t.id in done]
-    if todo:
-        staging = args.out / ".staging"
-        slskd = providers.start_slskd(staging)
-        try:
+    results = [Result(t, "already", lib.done[t.id]["provider"]) for t in tracks if t.id in lib.done]
+    staging, slskd = args.out / ".staging", None
+    try:
+        if todo:
+            slskd = providers.start_slskd(staging)
             with ThreadPoolExecutor(WORKERS) as pool:
                 results += pool.map(lambda t: fetch(t, staging, folder), todo)
-        finally:
+        note_new_releases(results)
+        write_report(folder, results)
+        count = {s: sum(r.status == s for r in results) for s in ("downloaded", "missing", "waiting")}
+        print(f"\n{count['downloaded']} downloaded, {count['missing']} missing, {count['waiting']} queued "
+              f"with slow peers (see {folder / 'autodl-report.csv'})")
+        lib.finish([r for r in results if r.status == "downloaded"])
+        if count["waiting"]:
+            wait_for_queued(results, lib)
+            write_report(folder, results)
+    finally:
+        if slskd:
             providers.stop_slskd(slskd)
-            shutil.rmtree(staging, ignore_errors=True)
-
-    new = [r for r in results if r.status == "downloaded"]
-    # "finished" = through Mixed In Key (if used) and into rbxport; a --download-only run leaves it False.
-    done.update({r.track.id: {"provider": r.provider, "file": r.file.name, "finished": False} for r in new})
-    manifest.write_text(json.dumps(done, indent=1))
-    note_new_releases(results)
-    write_report(folder, results)
-
-    missing = [r for r in results if r.status == "missing"]
-    print(f"\n{len(new)} downloaded, {len(missing)} missing (see {folder / 'autodl-report.csv'})")
-    pending = [e for e in done.values() if not e["finished"] and (folder / e["file"]).exists()]
-    if args.download_only or not pending:
-        return
-    if use_mik:
-        finish.mik([folder / e["file"] for e in pending], folder)
-    finish.rbxport_import(folder)
-    for e in pending:
-        e["finished"] = True
-    manifest.write_text(json.dumps(done, indent=1))
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 if __name__ == "__main__":

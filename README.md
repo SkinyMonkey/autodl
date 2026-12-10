@@ -7,6 +7,13 @@ Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" n
 "X Flip" or "X Remix VIP". An Extended Mix of the same version is preferred. Misses are listed in
 `<folder>/autodl-report.csv`. Re-running a URL only fetches what's still missing.
 
+Slow peers: when a track's only copies sit with peers whose upload queue is huge (DJ pools) or who
+keep us queued past 5 minutes, autodl leaves one request in a queue and finishes everything else.
+At the end it lists those tracks with our place in each queue and asks whether to keep running until
+they arrive (each one then goes through Mixed In Key and rbxport as it lands; Ctrl-C stops waiting).
+A peer that fails two different files is dropped for the rest of the run. Missing tracks released in
+the last 30 days are marked "new release" in the report: re-running a few days later usually finds them.
+
 ## Setup (once)
 ```sh
 autodl new-account [name]     # creates a Soulseek login, checks it, stores it in Keychain

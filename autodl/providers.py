@@ -55,11 +55,20 @@ _key = ""
 _search_lock = threading.Lock()
 _failed_users: set[str] = set()  # ranked last: refused, queued us too long, or failed once
 _strikes: dict[str, set[str]] = {}  # user -> files that came back bad or that their client failed
+_full_users: set[str] = set()  # answered "Too many files": their per-user queue cap is reached
 _last_search = 0.0
 
 
 class Miss(Exception):
     """The provider applies to this track but found nothing exact."""
+
+
+class Waiting(Miss):
+    """Nothing arrived yet, but a slow peer holds one copy in its queue (`parked`)."""
+
+    def __init__(self, reason: str, parked: dict):
+        super().__init__(reason)
+        self.parked = parked
 
 
 # --- Keychain ---------------------------------------------------------------
@@ -219,19 +228,15 @@ def _strike(c: dict) -> None:
     _strikes.setdefault(c["user"], set()).add(c["file"]["filename"])
 
 
-def pick(ranked: list[dict]) -> tuple[list[dict], dict]:
-    """Best copy per peer, skipping peers whose upload queue is too long to deliver this run
-    (DJ pools queue 5,000-70,000 requests; flooding them earns "Too many files") and peers
-    dropped after repeated failures."""
-    picked, seen, huge = [], set(), {}
+def pick(ranked: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Best copy per peer, split into peers that can deliver now and peers whose upload queue
+    is too long for that (DJ pools queue 5,000-70,000 requests; flooding them earns
+    "Too many files"). Peers dropped after repeated failures are left out."""
+    picked, huge, seen = [], [], set()
     for c in ranked:
-        if dropped(c["user"]):
-            continue
-        if c["queue"] > MAX_QUEUE:
-            huge[c["user"]] = c["queue"]
-        elif c["user"] not in seen:
+        if c["user"] not in seen and not dropped(c["user"]):
             seen.add(c["user"])
-            picked.append(c)
+            (huge if c["queue"] > MAX_QUEUE else picked).append(c)
     return picked, huge
 
 
@@ -255,30 +260,58 @@ def _cancel(c: dict) -> None:
             pass  # already gone
 
 
-def _download_first(candidates: list[dict], staging: Path, finish) -> Path | None:
+def _start(c: dict, staging: Path) -> dict | None:
+    """Ask the peer for the file, into its own staging folder. None if slskd refused the request."""
+    dest = f"t-{secrets.token_hex(6)}"
+    try:
+        _api("POST", "/transfers/downloads/batches", {
+            "username": c["user"],
+            "files": [{"filename": c["file"]["filename"], "size": c["file"]["size"]}],
+            "options": {"destination": dest},
+        })
+    except OSError:
+        _failed_users.add(c["user"])
+        return None
+    now = time.monotonic()
+    return {**c, "dest": staging / dest, "since": now, "moved": now, "bytes": 0, "t": None}
+
+
+def _ended(a: dict, t: dict, finish) -> Path | None:
+    """A transfer completed one way or another: the checked file, or None (and note why)."""
+    exc = t.get("exception") or ""
+    if "Too many" in exc:
+        _full_users.add(a["user"])
+    got = [p for p in a["dest"].rglob("*") if p.is_file()] if "Succeeded" in t["state"] else []
+    path = finish(got[0], a) if got else None
+    if path:
+        return path
+    if got or "failed by remote" in exc:  # bad file, or the peer's client can't send what it lists
+        _strike(a)
+    else:  # refused or connection dropped: says little about the peer
+        _failed_users.add(a["user"])
+    return None
+
+
+def _download_first(candidates: list[dict], staging: Path, finish, parked: list | None = None) -> Path | None:
     """Download up to PARALLEL candidates at once, best first, each into its own folder.
     The first that completes and passes `finish(path, candidate)` wins; the rest are
-    cancelled. A peer may keep us queued QUEUE_WAIT; a started transfer may stall STALL."""
+    cancelled. A started transfer may stall STALL. A peer that keeps us queued past
+    QUEUE_WAIT stops counting against PARALLEL but stays queued in case it starts; if
+    nothing wins, the best of those is handed back in `parked` (when given) instead of cancelled."""
     waiting, active, started = list(candidates[:TRIES]), [], time.monotonic()
-    while (waiting or active) and time.monotonic() - started < TRACK_CAP:
+
+    def running():
+        return [a for a in active if not a.get("parked")]
+
+    while (waiting or running()) and time.monotonic() - started < TRACK_CAP:
         busy = {a["user"] for a in active}
         # A peer that just refused or failed (e.g. "Too many files") goes behind everyone else.
         waiting = sorted((c for c in waiting if not dropped(c["user"])), key=lambda c: c["user"] in _failed_users)
-        for c in [c for c in waiting if c["user"] not in busy][:PARALLEL - len(active)]:
+        for c in [c for c in waiting if c["user"] not in busy][:PARALLEL - len(running())]:
             waiting.remove(c)
             busy.add(c["user"])
-            dest = f"t-{secrets.token_hex(6)}"
-            try:
-                _api("POST", "/transfers/downloads/batches", {
-                    "username": c["user"],
-                    "files": [{"filename": c["file"]["filename"], "size": c["file"]["size"]}],
-                    "options": {"destination": dest},
-                })
-            except OSError:
-                _failed_users.add(c["user"])
-                continue
-            now = time.monotonic()
-            active.append({**c, "dest": staging / dest, "since": now, "moved": now, "bytes": 0, "t": None})
+            if a := _start(c, staging):
+                active.append(a)
         time.sleep(2)
         transfers, now = _transfers(), time.monotonic()
         for a in list(active):
@@ -286,26 +319,49 @@ def _download_first(candidates: list[dict], staging: Path, finish) -> Path | Non
             state = t["state"] if t else ""
             if "Completed" in state:
                 active.remove(a)
-                got = [p for p in a["dest"].rglob("*") if p.is_file()] if "Succeeded" in state else []
-                path = finish(got[0], a) if got else None
-                if path:
+                if path := _ended(a, t, finish):
                     for other in active:
                         _cancel(other)
                     return path
-                if got or "failed by remote" in (t.get("exception") or ""):
-                    _strike(a)  # bad file, or the peer's client can't send what it lists
-                else:  # refused or connection dropped: says little about the peer
-                    _failed_users.add(a["user"])
                 continue
             if t and t["bytesTransferred"] > a["bytes"]:
                 a["bytes"], a["moved"] = t["bytesTransferred"], now
-            if (a["bytes"] == 0 and now - a["since"] > QUEUE_WAIT) or (a["bytes"] and now - a["moved"] > STALL):
+            if a["bytes"] and now - a["moved"] > STALL:
                 active.remove(a)
                 _cancel(a)
                 _failed_users.add(a["user"])
+            elif not a["bytes"] and not a.get("parked") and now - a["since"] > QUEUE_WAIT:
+                a["parked"] = True
+                _failed_users.add(a["user"])
+    keep = [a for a in active if a.get("parked") and not a["bytes"]][:1] if parked is not None else []
     for a in active:
-        _cancel(a)
+        if a not in keep:
+            _cancel(a)
+    if parked is not None:
+        parked += keep
     return None
+
+
+def check_parked(items: list[dict]) -> list[tuple[dict, Path | None]]:
+    """Refresh parked transfers; return the ones that ended, with the checked file or None."""
+    transfers, ended = _transfers(), []
+    for a in items:
+        t = a["t"] = transfers.get((a["user"], a["file"]["filename"])) or a["t"]
+        if t and "Completed" in t["state"]:
+            ended.append((a, _ended(a, t, a["finish"])))
+    return ended
+
+
+def place(a: dict) -> int | None:
+    """Our place in the peer's upload queue, freshly asked (None if it won't say)."""
+    try:
+        r = _api("GET", f"/transfers/downloads/{urllib.parse.quote(a['user'], safe='')}/{a['t']['id']}/position")
+    except (OSError, TypeError, KeyError):
+        return None
+    return r if isinstance(r, int) else (r or {}).get("placeInQueue")
+
+
+cancel = _cancel
 
 
 def is_320_cbr(path: Path) -> bool:
@@ -388,14 +444,21 @@ def soulseek(track: Track, staging: Path) -> Path | None:
         return None
 
     picked, huge = pick(rank(candidates))
-    got = _download_first(picked, staging, finish)
+    parked = []
+    got = _download_first(picked, staging, finish, parked)
     if got:
         return got
+    if not parked:  # leave one request in the shortest long queue that still takes ours
+        slow = sorted((c for c in huge if c["user"] not in _full_users), key=lambda c: c["queue"])
+        parked = [a for a in map(lambda c: _start(c, staging), slow[:1]) if a]
+    if parked:
+        a = {**parked[0], "finish": finish}
+        raise Waiting(f"Soulseek: queued with {a['user']} (upload queue {a['queue']:,})", a)
     if huge and not picked:
-        queues = ", ".join(f"{u} {q:,}" for u, q in huge.items())
-        raise Miss(f"Soulseek: {len(candidates)} exact matches, all with peers whose queue is too long ({queues}); retry another day")
-    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded (peers queued us too long, "
-               "failed, or the file wasn't a real 320 CBR of the right length)")
+        queues = ", ".join(f"{c['user']} {c['queue']:,}" for c in huge)
+        raise Miss(f"Soulseek: {len(candidates)} exact matches, all with peers whose queue is too long or full ({queues}); retry another day")
+    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded (peers failed, dropped, "
+               "or the file wasn't a real 320 CBR of the right length)")
 
 
 # --- SoundCloud -------------------------------------------------------------

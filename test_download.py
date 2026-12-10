@@ -11,6 +11,7 @@ def fake_slskd(monkeypatch, tmp_path, ready_at):
     monkeypatch.setattr(p.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(p, "_failed_users", set())
     monkeypatch.setattr(p, "_strikes", {})
+    monkeypatch.setattr(p, "_full_users", set())
 
     def api(method, path, body=None):
         if method == "POST":
@@ -83,7 +84,7 @@ def test_pick_skips_huge_queues_and_keeps_one_copy_per_peer():
 
     picked, huge = p.pick([c("pool", 5523, 1), c("pool", 5523, 2), c("big", 69871), c("small", 39), c("small", 39, 2)])
     assert [x["file"]["filename"] for x in picked] == ["small0.mp3"]
-    assert huge == {"pool": 5523, "big": 69871}
+    assert [x["file"]["filename"] for x in huge] == ["pool1.mp3", "big0.mp3"]
 
 
 def test_peer_is_dropped_after_failing_two_different_files(monkeypatch, tmp_path):
@@ -94,5 +95,12 @@ def test_peer_is_dropped_after_failing_two_different_files(monkeypatch, tmp_path
     assert not p.dropped("bad")  # one bad file can be a stale share
     bad2 = {"user": "bad", "file": {"filename": "bad2.mp3", "size": 1}}
     assert p._download_first([bad2], tmp_path, reject_bad) is None
-    assert p.dropped("bad") and p.pick([{**cand("bad"), "queue": 0}]) == ([], {})
+    assert p.dropped("bad") and p.pick([{**cand("bad"), "queue": 0}]) == ([], [])
 
+
+def test_queued_peer_is_parked_when_nothing_else_delivers(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "PARALLEL", 1)
+    clock, cancelled = fake_slskd(monkeypatch, tmp_path, {"slow": None, "bad": 5})
+    parked = []
+    got = p._download_first([cand("slow"), cand("bad")], tmp_path, lambda path, c: None, parked)
+    assert got is None and [a["user"] for a in parked] == ["slow"] and "slow" not in cancelled
