@@ -3,7 +3,12 @@ name = "autodl"
 version = "0.1.0"
 description = "Playlist URL -> Soulseek/SoundCloud -> Mixed In Key -> rbxport playlist"
 requires-python = ">=3.12"
-dependencies = ["ytmusicapi", "yt-dlp", "mutagen"]
+dependencies = [
+    "ytmusicapi",
+ "yt-dlp",
+ "mutagen",
+ "imageio-ffmpeg>=0.8.2",
+]
 
 [project.scripts]
 autodl = "autodl.__main__:main"

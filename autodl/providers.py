@@ -21,6 +21,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import imageio_ffmpeg
+import mutagen
 from mutagen.mp3 import MP3, BitrateMode
 
 from .match import accept, base_text, first_artist, near, plain, rank
@@ -49,6 +51,7 @@ QUEUE_WAIT = 5 * 60  # seconds a peer may keep us queued before we try someone e
 STALL = 60  # seconds a started transfer may go without progress
 LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
 TRACK_CAP = 15 * 60
+PREFER_FLAC = False  # set by --flac: lossless first, kept as FLAC; otherwise MP3 320 only
 STRIKES = 2  # files a peer failed to deliver before we drop it for the run (Sockseek's rule)
 
 _key = ""
@@ -369,16 +372,25 @@ def is_320_cbr(path: Path) -> bool:
     return info.bitrate == 320000 and info.bitrate_mode != BitrateMode.VBR
 
 
-def to_mp3_320(src: Path) -> Path | None:
-    """Lossless download -> 320 CBR MP3 next to it, keeping tags (and cover art when it copies)."""
-    out = src.with_suffix(".mp3")
+def _convert(src: Path, suffix: str, codec: list[str]) -> Path | None:
+    """ffmpeg (bundled by imageio-ffmpeg) src -> src.<suffix>, keeping tags and cover art when it copies."""
+    out = src.with_suffix(suffix)
     for cover in (["-map", "0:v?", "-c:v", "copy"], []):  # retry without cover art if it won't embed
-        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(src), "-map", "0:a", *cover,
-               "-map_metadata", "0", "-id3v2_version", "3", "-c:a", "libmp3lame", "-b:a", "320k", str(out)]
+        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-y", "-i", str(src),
+               "-map", "0:a", *cover, "-map_metadata", "0", *codec, str(out)]
         if subprocess.run(cmd, capture_output=True).returncode == 0:
             src.unlink()
             return out
     return None
+
+
+def to_mp3_320(src: Path) -> Path | None:
+    return _convert(src, ".mp3", ["-id3v2_version", "3", "-c:a", "libmp3lame", "-b:a", "320k"])
+
+
+def to_flac(src: Path) -> Path | None:
+    """WAV/AIFF -> FLAC (same audio, smaller, proper tags); a FLAC is kept as it is."""
+    return src if src.suffix.lower() == ".flac" else _convert(src, ".flac", ["-c:a", "flac"])
 
 
 def search_query(artists: list[str], title: str, accents: bool = False) -> str:
@@ -413,7 +425,7 @@ def soulseek(track: Track, staging: Path) -> Path | None:
             for f in r["files"]:
                 files += 1
                 name = re.split(r"[\\/]", f["filename"])[-1]
-                lossless = name.lower().endswith(LOSSLESS)  # converted to MP3 320 after download
+                lossless = name.lower().endswith(LOSSLESS)  # kept as FLAC with --flac, else converted to MP3 320
                 if not (lossless or (name.lower().endswith(".mp3") and f.get("bitRate") in (None, 320))):
                     continue
                 parsed = accept(track.artists, track.title, track.duration, f["filename"], f.get("length"))
@@ -434,16 +446,18 @@ def soulseek(track: Track, staging: Path) -> Path | None:
 
     def finish(path: Path, c: dict) -> Path | None:
         if c["lossless"]:
-            path = to_mp3_320(path)
+            path = (to_flac if PREFER_FLAC else to_mp3_320)(path)
         # Re-check with what the file really is: peers often report no bitrate/length.
-        if path and is_320_cbr(path) and accept(track.artists, track.title, track.duration,
-                                                c["file"]["filename"], MP3(path).info.length):
+        # ponytail: an upsampled fake FLAC passes; a spectral check is the upgrade path.
+        audio = mutagen.File(path) if path else None
+        real = path and audio and (path.suffix == ".flac" or is_320_cbr(path))
+        if real and accept(track.artists, track.title, track.duration, c["file"]["filename"], audio.info.length):
             return path
         if path:
             path.unlink()
         return None
 
-    picked, huge = pick(rank(candidates))
+    picked, huge = pick(rank(candidates, prefer_lossless=PREFER_FLAC))
     parked = []
     got = _download_first(picked, staging, finish, parked)
     if got:

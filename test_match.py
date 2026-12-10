@@ -131,6 +131,16 @@ def test_rank_order():
         "ext", "ext-flac", "fast", "fast-nolength", "fast-nobitrate", "slow", "busy", "flac", "radio", "failed-ext"]
 
 
+def test_rank_prefers_lossless_when_asked():
+    def c(name, lossless, length=""):
+        return {"name": name, "length": length, "free": True, "speed": 0, "failed": False,
+                "bitrate": 320, "secs": 300, "queue": 0, "lossless": lossless}
+
+    pool = [c("mp3", False), c("flac", True), c("ext-mp3", False, "extended")]
+    assert [x["name"] for x in rank(pool)] == ["ext-mp3", "mp3", "flac"]
+    assert [x["name"] for x in rank(pool, prefer_lossless=True)] == ["ext-mp3", "flac", "mp3"]  # same version first
+
+
 def test_real_soulseek_filenames():
     # From live search results (experiment 2): BPM/key/site junk, "(Extended)", title-first order.
     assert ok((["AYYBO"], "I Like Dancing (N.O.Y Remix)", 333),

@@ -104,3 +104,13 @@ def test_queued_peer_is_parked_when_nothing_else_delivers(monkeypatch, tmp_path)
     parked = []
     got = p._download_first([cand("slow"), cand("bad")], tmp_path, lambda path, c: None, parked)
     assert got is None and [a["user"] for a in parked] == ["slow"] and "slow" not in cancelled
+
+
+def test_flac_is_kept_and_wav_becomes_flac(tmp_path):
+    flac = tmp_path / "a.flac"
+    flac.write_text("x")
+    assert p.to_flac(flac) == flac
+    wav = tmp_path / "b.wav"
+    import subprocess, imageio_ffmpeg
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=d=1", str(wav)], check=True)
+    assert p.to_flac(wav) == tmp_path / "b.flac" and not wav.exists()

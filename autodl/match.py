@@ -240,15 +240,15 @@ LENGTH_RANK = {"extended": 0, "": 1, "radio": 2}
 FAST = 650 * 1024  # bytes/s per speed bucket, as Sockseek buckets upload speed
 
 
-def rank(candidates: list[dict]) -> list[dict]:
+def rank(candidates: list[dict], prefer_lossless: bool = False) -> list[dict]:
     """Order exact matches, best first (adapted from Sockseek's ResultSorter):
     peers that failed earlier this run go last, then Extended (user preference),
-    native MP3 over lossless-to-convert, free upload slot, speed bucket, reported 320 over unknown bitrate, reported
-    length, shorter queue, raw speed."""
+    format (native MP3 320 first, or lossless first when `prefer_lossless`), free upload
+    slot, speed bucket, reported 320 over unknown bitrate, reported length, shorter queue, raw speed."""
     return sorted(candidates, key=lambda c: (
         c["failed"],
         LENGTH_RANK[c["length"]],
-        c.get("lossless", False),  # native MP3 320 before a lossless file we'd convert
+        c.get("lossless", False) != prefer_lossless,
         not c["free"],
         -(c["speed"] // FAST),
         c["bitrate"] is None,

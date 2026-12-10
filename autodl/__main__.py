@@ -195,6 +195,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path.home() / "Music/autodl", help="library root (default ~/Music/autodl)")
     ap.add_argument("--download-only", action="store_true", help="skip Mixed In Key and rbxport")
     ap.add_argument("--no-mik", action="store_true", help="skip Mixed In Key (also skipped when it isn't installed)")
+    ap.add_argument("--flac", action="store_true", help="prefer lossless, kept as FLAC; MP3 320 when there's none")
     args = ap.parse_args()
 
     use_mik = not (args.no_mik or args.download_only) and finish.has_mik()
@@ -206,6 +207,7 @@ def main() -> None:
     name, tracks = tracks_for(args.url)
     folder = args.out / safe(name)
     folder.mkdir(parents=True, exist_ok=True)
+    providers.PREFER_FLAC = args.flac
     lib = Library(folder, use_mik, args.download_only)
     todo = [t for t in tracks if t.id not in lib.done]
     print(f"{name}: {len(tracks)} tracks, {len(todo)} to fetch → {folder}")
