@@ -5,10 +5,11 @@ import csv
 import json
 import re
 import shutil
+import signal
 import sys
 import time
 from datetime import date, timedelta
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -124,12 +125,12 @@ class Library:
         self.manifest = folder / ".autodl.json"
         self.done = json.loads(self.manifest.read_text()) if self.manifest.exists() else {}
 
-    def finish(self, new: list[Result]) -> None:
+    def finish(self, new: list[Result], finish_step: bool = True) -> None:
         # "finished" = through Mixed In Key (if used) and into rbxport; a --download-only run leaves it False.
         self.done.update({r.track.id: {"provider": r.provider, "file": r.file.name, "finished": False} for r in new})
         self.manifest.write_text(json.dumps(self.done, indent=1))
         pending = [e for e in self.done.values() if not e["finished"] and (self.folder / e["file"]).exists()]
-        if self.download_only or not pending:
+        if self.download_only or not finish_step or not pending:
             return
         if self.use_mik:
             finish.mik([self.folder / e["file"] for e in pending], self.folder)
@@ -182,6 +183,7 @@ def wait_for_queued(results: list[Result], lib: Library) -> None:
 
 
 def main() -> None:
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # Stop works even if a parent ignored SIGINT
     if sys.argv[1:2] == ["new-account"]:
         ap = argparse.ArgumentParser(prog="autodl new-account",
                                      description="Create a Soulseek login and make autodl use it.")
@@ -213,19 +215,32 @@ def main() -> None:
     print(f"{name}: {len(tracks)} tracks, {len(todo)} to fetch → {folder}")
 
     results = [Result(t, "already", lib.done[t.id]["provider"]) for t in tracks if t.id in lib.done]
-    staging, slskd = args.out / ".staging", None
+    staging, slskd, stopped = args.out / ".staging", None, False
     try:
         if todo:
             slskd = providers.start_slskd(staging)
-            with ThreadPoolExecutor(WORKERS) as pool:
-                results += pool.map(lambda t: fetch(t, staging, folder), todo)
+            pool = ThreadPoolExecutor(WORKERS)
+            futures = [pool.submit(fetch, t, staging, folder) for t in todo]
+            try:
+                for f in as_completed(futures):
+                    results.append(f.result())
+            except KeyboardInterrupt:  # Stop: keep what's downloaded, drop the rest within seconds
+                stopped = True
+                print("\nStopping: downloaded tracks are kept; Mixed In Key and rbxport run next time.", flush=True)
+                providers.STOP.set()
+                pool.shutdown(cancel_futures=True)
+                results += [f.result() for f in futures if f.done() and not f.cancelled()
+                            and f.result() not in results]
+            pool.shutdown()
+            order = {t.id: i for i, t in enumerate(tracks)}
+            results.sort(key=lambda r: order[r.track.id])
         note_new_releases(results)
         write_report(folder, results)
         count = {s: sum(r.status == s for r in results) for s in ("downloaded", "missing", "waiting")}
         print(f"\n{count['downloaded']} downloaded, {count['missing']} missing, {count['waiting']} queued "
               f"with slow peers (see {folder / 'autodl-report.csv'})")
-        lib.finish([r for r in results if r.status == "downloaded"])
-        if count["waiting"]:
+        lib.finish([r for r in results if r.status == "downloaded"], finish_step=not stopped)
+        if count["waiting"] and not stopped:
             wait_for_queued(results, lib)
             write_report(folder, results)
     finally:

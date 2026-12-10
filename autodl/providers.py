@@ -60,6 +60,7 @@ _failed_users: set[str] = set()  # ranked last: refused, queued us too long, or 
 _strikes: dict[str, set[str]] = {}  # user -> files that came back bad or that their client failed
 _full_users: set[str] = set()  # answered "Too many files": their per-user queue cap is reached
 _last_search = 0.0
+STOP = threading.Event()  # set when the user stops the run: searches and downloads give up
 
 
 class Miss(Exception):
@@ -207,6 +208,8 @@ def stop_slskd(proc: subprocess.Popen) -> None:
 
 def _search(text: str) -> list[dict]:
     global _last_search
+    if STOP.is_set():
+        raise Miss("stopped")
     with _search_lock:  # ponytail: one global throttle; per-account limits if we ever run several
         time.sleep(max(0.0, _last_search + SEARCH_SPACING - time.monotonic()))
         search = _api("POST", "/searches", {"searchText": text, "searchTimeout": 15000, "fileLimit": 5000})
@@ -306,7 +309,7 @@ def _download_first(candidates: list[dict], staging: Path, finish, parked: list 
     def running():
         return [a for a in active if not a.get("parked")]
 
-    while (waiting or running()) and time.monotonic() - started < TRACK_CAP:
+    while (waiting or running()) and time.monotonic() - started < TRACK_CAP and not STOP.is_set():
         busy = {a["user"] for a in active}
         # A peer that just refused or failed (e.g. "Too many files") goes behind everyone else.
         waiting = sorted((c for c in waiting if not dropped(c["user"])), key=lambda c: c["user"] in _failed_users)
@@ -336,7 +339,7 @@ def _download_first(candidates: list[dict], staging: Path, finish, parked: list 
             elif not a["bytes"] and not a.get("parked") and now - a["since"] > QUEUE_WAIT:
                 a["parked"] = True
                 _failed_users.add(a["user"])
-    keep = [a for a in active if a.get("parked") and not a["bytes"]][:1] if parked is not None else []
+    keep = [a for a in active if a.get("parked") and not a["bytes"]][:1] if parked is not None and not STOP.is_set() else []
     for a in active:
         if a not in keep:
             _cancel(a)
@@ -462,6 +465,8 @@ def soulseek(track: Track, staging: Path) -> Path | None:
     got = _download_first(picked, staging, finish, parked)
     if got:
         return got
+    if STOP.is_set():
+        raise Miss("stopped")
     if not parked:  # leave one request in the shortest long queue that still takes ours
         slow = sorted((c for c in huge if c["user"] not in _full_users), key=lambda c: c["queue"])
         parked = [a for a in map(lambda c: _start(c, staging), slow[:1]) if a]
