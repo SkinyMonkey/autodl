@@ -1,13 +1,20 @@
 """After download: Mixed In Key, then rbxport. Reads the user's settings, never changes them."""
 
+import json
+import os
+import platform
 import subprocess
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 MIK_APP = "Mixed In Key 10"
 AUDIO = {".mp3", ".wav", ".aif", ".aiff", ".flac", ".m4a"}
 SETTLE = 10  # seconds with no further writes before the batch counts as done
 RBX = 'application id "com.rbxport.app"'
+RBX_LATEST = "https://download.rbxport.com/latest.json"  # rbxport's own update feed
+RBX_TEAM = "RN8HK4Z5LW"  # rbxport's Apple Developer ID team (Christopher Le)
 
 
 def osa(script: str) -> str:
@@ -25,11 +32,53 @@ def has_mik() -> bool:
     return subprocess.run(["open", "-Ra", MIK_APP], capture_output=True).returncode == 0
 
 
+def rbxport_path() -> Path | None:
+    r = subprocess.run(["osascript", "-e", f"POSIX path of (path to {RBX})"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else None
+
+
+def _get(url: str, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "autodl"})  # the site refuses Python's default
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def install_rbxport() -> Path:
+    """Download the latest rbxport from its update feed into /Applications (~/Applications when
+    that isn't writable). Installed only if Apple confirms it is notarized and signed by rbxport's
+    developer."""
+    key = {"arm64": "darwin-aarch64", "x86_64": "darwin-x86_64"}[platform.machine()]
+    try:
+        latest = json.loads(_get(RBX_LATEST))
+    except OSError as e:
+        raise SystemExit(f"rbxport isn't installed and its download site can't be reached: {e}") from None
+    print(f"rbxport isn't installed: downloading rbxport {latest['version']}…", flush=True)
+    tmp = Path(tempfile.mkdtemp(prefix="autodl-rbxport-"))
+    (tmp / "rbxport.tar.gz").write_bytes(_get(latest["platforms"][key]["url"], timeout=300))
+    subprocess.run(["tar", "-xzf", str(tmp / "rbxport.tar.gz"), "-C", str(tmp)], check=True)
+    app = tmp / "rbxport.app"
+    signed = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True)
+    team = subprocess.run(["codesign", "-dv", str(app)], capture_output=True, text=True).stderr
+    notarized = subprocess.run(["spctl", "--assess", "--type", "exec", str(app)], capture_output=True)
+    if signed.returncode or f"TeamIdentifier={RBX_TEAM}" not in team or notarized.returncode:
+        raise SystemExit("The rbxport download isn't signed by rbxport's developer and notarized by Apple; "
+                         "not installing it. Get it from https://rbxport.com instead.")
+    dest = Path("/Applications")
+    if not os.access(dest, os.W_OK):
+        dest = Path.home() / "Applications"
+        dest.mkdir(exist_ok=True)
+    subprocess.run(["ditto", str(app), str(dest / "rbxport.app")], check=True)
+    subprocess.run(["rm", "-rf", str(tmp)])
+    print(f"Installed rbxport {latest['version']} in {dest}.", flush=True)
+    return dest / "rbxport.app"
+
+
 def preflight(use_mik: bool) -> None:
     """Stop before downloading anything if rbxport can't take the import afterwards."""
-    app = Path(osa(f"POSIX path of (path to {RBX})"))
+    app = rbxport_path() or install_rbxport()
     if 'code="RbxpImpt"' not in (app / "Contents/Resources/rbxport.sdef").read_text():
-        raise SystemExit(f"{app} has no `import` AppleScript command: install the patched rbxport build.")
+        raise SystemExit(f"{app} is too old for autodl (no `import` command): update it to 1.11.0 or later "
+                         "(rbxport › Check for Updates).")
     for _ in range(30):  # a just-launched rbxport has no settings until its window loads
         if osa(f"tell {RBX} to count settings") != "0":
             break

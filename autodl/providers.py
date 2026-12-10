@@ -30,7 +30,7 @@ from .match import accept, base_text, first_artist, near, plain, rank
 from .sources import Track
 
 HOME = Path.home() / ".local/share/autodl"
-SLSKD_BIN = HOME / "slskd/slskd"
+SLSKD_BIN = HOME / "slskd/slskd"  # the latest release, downloaded on first run
 SLSKD = "http://127.0.0.1:5030/api/v0"
 SHARED = Path.home() / "Soulseek Downloads"  # what the account shares; peers often ban non-sharers
 SEARCH_SPACING = 8.0  # seconds; the server limit is ~34 searches / 220 s (6.5 s), and at 6.5 s results dried up
@@ -136,19 +136,35 @@ def _api(method: str, path: str, body=None):
     return json.loads(data) if data else None
 
 
-SLSKD_ZIP = "https://github.com/slskd/slskd/releases/download/0.26.2/slskd-0.26.2-osx-arm64.zip"
-SLSKD_SHA256 = "18d3ebf7760cd93296b61f640c87b383b41a142cd445a04a633d3b596313ef85"  # GitHub's asset digest
+SLSKD_LATEST = "https://api.github.com/repos/slskd/slskd/releases/latest"
+
+
+def fetch_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "autodl", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
 
 
 def install_slskd() -> None:
-    """Fetch the pinned slskd release into SLSKD_BIN's folder; refuse it if the checksum differs."""
-    if (sys.platform, platform.machine()) != ("darwin", "arm64"):
+    """Fetch the latest slskd release for this Mac into SLSKD_BIN's folder; refuse it unless it
+    matches the SHA-256 GitHub publishes for the file.
+    ponytail: a future slskd that changes its v0 API or env vars would break us; pin again if so."""
+    arch = {"arm64": "osx-arm64", "x86_64": "osx-x64"}.get(platform.machine()) if sys.platform == "darwin" else None
+    if not arch:
         raise SystemExit(f"slskd not found at {SLSKD_BIN}: unzip your platform's build from "
                          "https://github.com/slskd/slskd/releases there.")
-    print(f"Installing slskd 0.26.2 into {SLSKD_BIN.parent}…")
-    with urllib.request.urlopen(SLSKD_ZIP, timeout=120) as r:
+    try:
+        release = fetch_json(SLSKD_LATEST)
+    except OSError as e:
+        raise SystemExit(f"Couldn't reach GitHub to download slskd: {e}") from None
+    asset = next((a for a in release["assets"] if a["name"].endswith(f"-{arch}.zip")), None)
+    digest = (asset or {}).get("digest") or ""
+    if not digest.startswith("sha256:"):
+        raise SystemExit(f"slskd {release['tag_name']} has no checksummed {arch} build; not installing it.")
+    print(f"Installing slskd {release['tag_name']} into {SLSKD_BIN.parent}…", flush=True)
+    with urllib.request.urlopen(asset["browser_download_url"], timeout=300) as r:
         data = r.read()
-    if hashlib.sha256(data).hexdigest() != SLSKD_SHA256:
+    if hashlib.sha256(data).hexdigest() != digest.removeprefix("sha256:"):
         raise SystemExit("The slskd download doesn't match its published checksum; not installing it.")
     SLSKD_BIN.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(data)) as z:
