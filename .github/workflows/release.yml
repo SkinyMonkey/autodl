@@ -13,6 +13,9 @@ jobs:
     runs-on: macos-latest  # Apple Silicon
     permissions:
       contents: write  # gh release create
+    env:
+      UV_PYTHON: "3.12"
+      UV_PYTHON_PREFERENCE: only-managed  # uv's own Python ships Tk; the runner's Homebrew one doesn't
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
