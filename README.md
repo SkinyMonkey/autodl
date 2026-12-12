@@ -10,8 +10,9 @@ With **Prefer FLAC** (`--flac`), lossless copies come first and are kept as FLAC
 MP3 320 is the fallback. Off, it's MP3 320 only (lossless downloads converted to MP3 320).
 
 ## The app (no install needed)
-1. Download `autodl-macos-arm64.dmg` from the latest
-   [Release](https://github.com/SkinyMonkey/autodl/releases/latest) (Apple Silicon Macs).
+1. Download from the latest [Release](https://github.com/SkinyMonkey/autodl/releases/latest):
+   `autodl-macos-arm64.dmg` for Apple Silicon Macs (macOS 12+), `autodl-macos-intel.dmg` for
+   Intel Macs (macOS 11 Big Sur+, e.g. a 2014 MacBook Pro).
 2. Open it and drag **autodl** into Applications.
 3. The first time, right-click autodl › **Open** › Open (it isn't notarized by Apple).
 
@@ -22,7 +23,7 @@ installed) are downloaded on first use, latest version. Mixed In Key is optional
 
 Releases are built by `.github/workflows/release.yml`: push a tag `v*` to publish one, or run the
 workflow by hand for a test build. `./build-app.sh` builds the same `.dmg` locally.
-Not yet: Intel Macs (an Intel runner job with slskd's osx-x64 build), Windows/Linux, a custom icon.
+Not yet: Windows/Linux, a custom icon.
 
 Slow peers: when a track's only copies sit with peers whose upload queue is huge (DJ pools) or who
 keep us queued past 5 minutes, autodl leaves one request in a queue and finishes everything else.
@@ -38,7 +39,9 @@ security add-generic-password -s autodl-soundcloud -a oauth -w               # o
 uv tool install -e .
 ```
 - slskd in `~/.local/share/autodl/slskd/`: the latest release, installed on first run and checked against
-  the SHA-256 GitHub publishes. Delete that folder to get a newer one. autodl starts and stops
+  the SHA-256 GitHub publishes. Delete that folder to get a newer one. Before macOS 12 (which the
+  latest slskd needs) it's slskd 0.19.5 in `slskd-0.19.5/` instead, checksum pinned in `providers.py`;
+  that version can't listen on 127.0.0.1 only, so its web API sits behind a random per-run password. autodl starts and stops
   it per run, on 127.0.0.1 only, sharing `~/Soulseek Downloads` (`SHARED` in `providers.py`). Log: `~/.local/share/autodl/slskd.log`.
 - rbxport 1.11.0 or later (it has the AppleScript `import` command). If it isn't installed, autodl
   downloads the latest from rbxport's update feed into /Applications, only if Apple confirms it is

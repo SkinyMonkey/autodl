@@ -1,4 +1,4 @@
-# Builds autodl.app (Apple Silicon) and attaches the .dmg to a GitHub Release.
+# Builds autodl.app for Apple Silicon and Intel Macs and attaches both .dmg to a GitHub Release.
 #   git tag v0.2.0 && git push origin v0.2.0   -> build + Release
 #   Actions › release › Run workflow             -> build only (artifact, no Release)
 name: release
@@ -10,7 +10,12 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-latest  # Apple Silicon
+    strategy:
+      matrix:
+        include:
+          - {runner: macos-latest, dmg: autodl-macos-arm64.dmg, macos: 12}    # Apple Silicon (its ffmpeg needs 12)
+          - {runner: macos-15-intel, dmg: autodl-macos-intel.dmg, macos: 11}  # Intel, e.g. a 2014 MacBook Pro on Big Sur
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write  # gh release create
     env:
@@ -24,12 +29,21 @@ jobs:
       - run: ./build-app.sh
       - name: Smoke test the bundle
         run: env -i HOME="$HOME" PATH=/usr/bin:/bin dist/autodl.app/Contents/MacOS/autodl cli --help
+      - name: Check every binary runs on macOS ${{ matrix.macos }}
+        run: |
+          find dist/autodl.app -type f | while read -r f; do
+            file -b "$f" | grep -q Mach-O || continue
+            v=$(otool -l "$f" | awk '/minos|LC_VERSION_MIN_MACOSX/{m=1} m && $1 ~ /^(minos|version)$/ {print $2; exit}')
+            if [ "${v%%.*}" -gt ${{ matrix.macos }} ]; then echo "needs macOS $v: $f"; exit 1; fi
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: autodl-macos-arm64
-          path: dist/autodl-macos-arm64.dmg
+          name: ${{ matrix.dmg }}
+          path: dist/${{ matrix.dmg }}
       - name: Publish the Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/autodl-macos-arm64.dmg
+        run: |  # whichever job finishes first creates the Release; the other adds its .dmg
+          gh release create "$GITHUB_REF_NAME" --generate-notes "dist/${{ matrix.dmg }}" ||
+            gh release upload "$GITHUB_REF_NAME" "dist/${{ matrix.dmg }}"

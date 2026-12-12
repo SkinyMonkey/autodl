@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/autodl.app and dist/autodl-macos-arm64.dmg: Python, Tk and ffmpeg inside (slskd and
+# Builds dist/autodl.app and dist/autodl-macos-<arm64|intel>.dmg: Python, Tk and ffmpeg inside (slskd and
 # rbxport are downloaded on first run, latest version). Used by .github/workflows/release.yml; runs locally too.
 set -eu
 cd "$(dirname "$0")"
@@ -19,5 +19,6 @@ codesign --force --deep -s - dist/autodl.app
 mkdir -p build/dmg
 cp -R dist/autodl.app build/dmg/
 ln -s /Applications build/dmg/Applications
-hdiutil create -quiet -volname autodl -srcfolder build/dmg -format UDZO dist/autodl-macos-arm64.dmg
-echo "built dist/autodl.app and dist/autodl-macos-arm64.dmg"
+dmg="dist/autodl-macos-$([ "$(uname -m)" = arm64 ] && echo arm64 || echo intel).dmg"
+hdiutil create -quiet -volname autodl -srcfolder build/dmg -format UDZO "$dmg"
+echo "built dist/autodl.app and $dmg"
