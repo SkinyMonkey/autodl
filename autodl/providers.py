@@ -30,7 +30,16 @@ from .match import accept, base_text, first_artist, near, plain, rank
 from .sources import Track
 
 HOME = Path.home() / ".local/share/autodl"
-SLSKD_BIN = HOME / "slskd/slskd"  # the latest release, downloaded on first run
+# slskd 0.20+ (.NET 8) needs macOS 12. On older macOS (e.g. a 2014 MacBook Pro, Big Sur at most) we
+# run 0.19.5, the last on .NET 7: its own folders, so upgrading macOS later switches to the latest.
+OLD_MAC = sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 99) < 12
+SLSKD_OLD = "0.19.5"
+SLSKD_OLD_SHA256 = {  # computed from the GitHub downloads (GitHub publishes no digest for 2023 assets)
+    "osx-x64": "710b32e3135987a49ecde424fbfe5be764f3153a1c404c86617150e289db7afd",
+    "osx-arm64": "a5ef2d5acf66570589c42e00fc9d2eec8a413f173d620a768ba3b0972715107a",
+}
+SLSKD_DIR = HOME / (f"slskd-{SLSKD_OLD}" if OLD_MAC else "slskd")
+SLSKD_BIN = SLSKD_DIR / "slskd"  # downloaded on first run: the latest release, or SLSKD_OLD
 SLSKD = "http://127.0.0.1:5030/api/v0"
 SHARED = Path.home() / "Soulseek Downloads"  # what the account shares; peers often ban non-sharers
 SEARCH_SPACING = 8.0  # seconds; the server limit is ~34 searches / 220 s (6.5 s), and at 6.5 s results dried up
@@ -129,7 +138,8 @@ def _api(method: str, path: str, body=None):
     req = urllib.request.Request(
         SLSKD + path, method=method,
         data=None if body is None else json.dumps(body).encode(),
-        headers={"X-API-Key": _key, "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json",
+                 **({} if not _key else {"Authorization": f"Bearer {_key}"} if OLD_MAC else {"X-API-Key": _key})},
     )
     with urllib.request.urlopen(req, timeout=30) as r:
         data = r.read()
@@ -146,30 +156,38 @@ def fetch_json(url: str) -> dict:
 
 
 def install_slskd() -> None:
-    """Fetch the latest slskd release for this Mac into SLSKD_BIN's folder; refuse it unless it
-    matches the SHA-256 GitHub publishes for the file.
+    """Fetch the latest slskd release for this Mac (SLSKD_OLD before macOS 12) into SLSKD_DIR;
+    refuse it unless it matches the SHA-256 GitHub publishes (or ours, for SLSKD_OLD).
     ponytail: a future slskd that changes its v0 API or env vars would break us; pin again if so."""
     arch = {"arm64": "osx-arm64", "x86_64": "osx-x64"}.get(platform.machine()) if sys.platform == "darwin" else None
     if not arch:
         raise SystemExit(f"slskd not found at {SLSKD_BIN}: unzip your platform's build from "
                          "https://github.com/slskd/slskd/releases there.")
-    try:
-        release = fetch_json(SLSKD_LATEST)
-    except OSError as e:
-        raise SystemExit(f"Couldn't reach GitHub to download slskd: {e}") from None
-    asset = next((a for a in release["assets"] if a["name"].endswith(f"-{arch}.zip")), None)
-    digest = (asset or {}).get("digest") or ""
-    if not digest.startswith("sha256:"):
-        raise SystemExit(f"slskd {release['tag_name']} has no checksummed {arch} build; not installing it.")
-    print(f"Installing slskd {release['tag_name']} into {SLSKD_BIN.parent}…", flush=True)
-    with urllib.request.urlopen(asset["browser_download_url"], timeout=300) as r:
+    if OLD_MAC:
+        tag, digest = SLSKD_OLD, SLSKD_OLD_SHA256[arch]
+        url = f"https://github.com/slskd/slskd/releases/download/{tag}/slskd-{tag}-{arch}.zip"
+    else:
+        try:
+            release = fetch_json(SLSKD_LATEST)
+        except OSError as e:
+            raise SystemExit(f"Couldn't reach GitHub to download slskd: {e}") from None
+        asset = next((a for a in release["assets"] if a["name"].endswith(f"-{arch}.zip")), None)
+        tag, digest = release["tag_name"], ((asset or {}).get("digest") or "").removeprefix("sha256:")
+        if len(digest) != 64:
+            raise SystemExit(f"slskd {tag} has no checksummed {arch} build; not installing it.")
+        url = asset["browser_download_url"]
+    print(f"Installing slskd {tag} into {SLSKD_DIR}…", flush=True)
+    with urllib.request.urlopen(url, timeout=300) as r:
         data = r.read()
-    if hashlib.sha256(data).hexdigest() != digest.removeprefix("sha256:"):
+    if hashlib.sha256(data).hexdigest() != digest:
         raise SystemExit("The slskd download doesn't match its published checksum; not installing it.")
-    SLSKD_BIN.parent.mkdir(parents=True, exist_ok=True)
+    SLSKD_DIR.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        z.extractall(SLSKD_BIN.parent)
+        z.extractall(SLSKD_DIR)
     SLSKD_BIN.chmod(0o755)
+    if subprocess.run(["codesign", "-v", str(SLSKD_BIN)], capture_output=True).returncode:
+        # SLSKD_OLD's arm64 build is unsigned, and Apple Silicon only runs signed code: sign it ad hoc.
+        subprocess.run(["codesign", "--force", "-s", "-", str(SLSKD_BIN)], check=True, capture_output=True)
 
 
 def start_slskd(staging: Path) -> subprocess.Popen:
@@ -185,14 +203,16 @@ def start_slskd(staging: Path) -> subprocess.Popen:
         if s.connect_ex(("127.0.0.1", 5030)) == 0:
             raise SystemExit("Something already listens on 127.0.0.1:5030 (another slskd?); stop it first.")
     _key = secrets.token_urlsafe(32)  # fresh per run, never written anywhere
+    web_password = _key
     SHARED.mkdir(exist_ok=True)
     (staging / ".incomplete").mkdir(parents=True, exist_ok=True)
     env = {
         **os.environ,
         "SLSKD_SLSK_USERNAME": creds[0],
         "SLSKD_SLSK_PASSWORD": creds[1],
-        "SLSKD_API_KEY": _key,
-        "SLSKD_HTTP_IP_ADDRESS": "127.0.0.1",
+        # SLSKD_OLD has neither: it listens on all interfaces, behind a per-run web password.
+        **({"SLSKD_USERNAME": "autodl", "SLSKD_PASSWORD": web_password} if OLD_MAC else
+           {"SLSKD_API_KEY": _key, "SLSKD_HTTP_IP_ADDRESS": "127.0.0.1"}),
         "SLSKD_NO_HTTPS": "true",
         "SLSKD_DOWNLOADS_DIR": str(staging),
         "SLSKD_INCOMPLETE_DIR": str(staging / ".incomplete"),
@@ -201,12 +221,17 @@ def start_slskd(staging: Path) -> subprocess.Popen:
         "SLSKD_NO_LOGO": "true",
     }
     log = open(HOME / "slskd.log", "a")
-    proc = subprocess.Popen([str(SLSKD_BIN), "--app-dir", str(HOME / "slskd-data")], env=env, stdout=log, stderr=log)
+    data_dir = HOME / f"{SLSKD_DIR.name}-data"
+    proc = subprocess.Popen([str(SLSKD_BIN), "--app-dir", str(data_dir)], env=env, stdout=log, stderr=log)
+    if OLD_MAC:
+        _key = ""  # replaced by a session token once the web API is up
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise SystemExit(f"slskd exited ({proc.returncode}); see {HOME / 'slskd.log'}")
         try:
+            if OLD_MAC and not _key:
+                _key = _api("POST", "/session", {"username": "autodl", "password": web_password})["token"]
             if _api("GET", "/server").get("isLoggedIn"):
                 return proc
         except OSError:
@@ -288,11 +313,17 @@ def _start(c: dict, staging: Path) -> dict | None:
     """Ask the peer for the file, into its own staging folder. None if slskd refused the request."""
     dest = f"t-{secrets.token_hex(6)}"
     try:
-        _api("POST", "/transfers/downloads/batches", {
-            "username": c["user"],
-            "files": [{"filename": c["file"]["filename"], "size": c["file"]["size"]}],
-            "options": {"destination": dest},
-        })
+        if OLD_MAC:  # no per-download folder: the file lands in staging/<remote folder>/<file>
+            # ponytail: two peers' copies with the same folder and file name can swap; finish() still checks it.
+            _api("POST", f"/transfers/downloads/{urllib.parse.quote(c['user'], safe='')}",
+                 [{"filename": c["file"]["filename"], "size": c["file"]["size"]}])
+            dest = Path(*[p.replace("\0", "_") for p in re.split(r"[\\/]", c["file"]["filename"])][-2:])
+        else:
+            _api("POST", "/transfers/downloads/batches", {
+                "username": c["user"],
+                "files": [{"filename": c["file"]["filename"], "size": c["file"]["size"]}],
+                "options": {"destination": dest},
+            })
     except OSError:
         _failed_users.add(c["user"])
         return None
@@ -305,7 +336,8 @@ def _ended(a: dict, t: dict, finish) -> Path | None:
     exc = t.get("exception") or ""
     if "Too many" in exc:
         _full_users.add(a["user"])
-    got = [p for p in a["dest"].rglob("*") if p.is_file()] if "Succeeded" in t["state"] else []
+    dest = a["dest"]  # a folder of its own, or (OLD_MAC) the file itself
+    got = ([dest] if dest.is_file() else [p for p in dest.rglob("*") if p.is_file()]) if "Succeeded" in t["state"] else []
     path = finish(got[0], a) if got else None
     if path:
         return path

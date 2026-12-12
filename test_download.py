@@ -114,3 +114,13 @@ def test_flac_is_kept_and_wav_becomes_flac(tmp_path):
     import subprocess, imageio_ffmpeg
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "sine=d=1", str(wav)], check=True)
     assert p.to_flac(wav) == tmp_path / "b.flac" and not wav.exists()
+
+
+def test_old_slskd_download_request_and_where_the_file_lands(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(p, "OLD_MAC", True)
+    monkeypatch.setattr(p, "_api", lambda method, path, body=None: calls.append((method, path, body)))
+    c = {"user": "dj x", "file": {"filename": "@@abc\\Music\\Some Album\\01 - Track.mp3", "size": 9}}
+    a = p._start(c, tmp_path)
+    assert calls == [("POST", "/transfers/downloads/dj%20x", [{"filename": c["file"]["filename"], "size": 9}])]
+    assert a["dest"] == tmp_path / "Some Album" / "01 - Track.mp3"
