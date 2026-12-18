@@ -19,6 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import imageio_ffmpeg
@@ -26,7 +27,7 @@ import mutagen
 import yt_dlp
 from mutagen.mp3 import MP3, BitrateMode
 
-from .match import accept, base_text, first_artist, near, plain, rank
+from .match import accept, base_text, check, first_artist, near, plain, rank
 from .sources import Track
 
 HOME = Path.home() / ".local/share/autodl"
@@ -62,6 +63,8 @@ STALL = 60  # seconds a started transfer may go without progress
 LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
 TRACK_CAP = 15 * 60
 PREFER_FLAC = False  # set by --flac: lossless first, kept as FLAC; otherwise MP3 320 only
+LOWER_QUALITY = False  # set by --lower-quality: no 320/lossless copy -> best lower-bitrate MP3 of the exact track
+AUDIO = LOSSLESS + (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma")
 STRIKES = 2  # files a peer failed to deliver before we drop it for the run (Sockseek's rule)
 
 _key = ""
@@ -70,6 +73,7 @@ _failed_users: set[str] = set()  # ranked last: refused, queued us too long, or 
 _strikes: dict[str, set[str]] = {}  # user -> files that came back bad or that their client failed
 _full_users: set[str] = set()  # answered "Too many files": their per-user queue cap is reached
 _last_search = 0.0
+low_quality: dict[Path, int] = {}  # downloaded file -> its kbps, when LOWER_QUALITY had to step down
 STOP = threading.Event()  # set when the user stops the run: searches and downloads give up
 
 
@@ -471,31 +475,45 @@ def soulseek(track: Track, staging: Path) -> Path | None:
     queries = [q for q in dict.fromkeys(queries) if q]
     if not queries:
         raise Miss("Soulseek: nothing to search for")
-    candidates, near_misses, files = [], {}, 0
+    candidates, lower, near_misses, files, why = [], [], {}, 0, {}
     for query in queries:  # stop at the first query that finds an exact match
         responses = _search(query)
         for r in responses:
             for f in r["files"]:
                 files += 1
                 name = re.split(r"[\\/]", f["filename"])[-1]
-                lossless = name.lower().endswith(LOSSLESS)  # kept as FLAC with --flac, else converted to MP3 320
-                if not (lossless or (name.lower().endswith(".mp3") and f.get("bitRate") in (None, 320))):
+                ext = os.path.splitext(name.lower())[1]
+                if ext not in AUDIO:
+                    continue  # cover art, .nfo, .cue...
+                lossless = ext in LOSSLESS  # kept as FLAC with --flac, else converted to MP3 320
+                parsed, reason = check(track.artists, track.title, track.duration, f["filename"], f.get("length"))
+                c = parsed and {"user": r["username"], "file": f, "length": parsed.length,
+                                "lossless": lossless, "free": r["hasFreeUploadSlot"],
+                                "speed": r["uploadSpeed"], "queue": r["queueLength"],
+                                "failed": r["username"] in _failed_users,
+                                "bitrate": 320 if lossless else f.get("bitRate"), "secs": f.get("length")}
+                if parsed and (lossless or (ext == ".mp3" and f.get("bitRate") in (None, 320))):
+                    candidates.append(c)
                     continue
-                parsed = accept(track.artists, track.title, track.duration, f["filename"], f.get("length"))
                 if parsed:
-                    candidates.append({"user": r["username"], "file": f, "length": parsed.length,
-                                       "lossless": lossless, "free": r["hasFreeUploadSlot"],
-                                       "speed": r["uploadSpeed"], "queue": r["queueLength"],
-                                       "failed": r["username"] in _failed_users,
-                                       "bitrate": 320 if lossless else f.get("bitRate"), "secs": f.get("length")})
+                    reason = f"right track at {f['bitRate']} kbps" if ext == ".mp3" else f"right track as {ext}"
+                    if ext == ".mp3":
+                        lower.append(c)
                 elif near(track.artists, track.title, track.duration, f["filename"], f.get("length")):
                     near_misses[name] = f.get("length")
+                why[(r["username"], f["filename"])] = reason
         if candidates:
             break
     queries = queries[:queries.index(query) + 1]  # for the report: what was actually searched
+    low = not candidates and LOWER_QUALITY and bool(lower)
+    if low:  # best bitrate first, then the usual order
+        candidates = sorted(rank(lower), key=lambda c: -c["bitrate"])
     if not candidates:
+        counts = Counter(why.values()).most_common(4)
+        rejected = "; rejected: " + ", ".join(f"{n}× {w}" for w, n in counts) if counts else ""
         hint = "; near: " + " | ".join(f"{n} ({s}s)" for n, s in list(near_misses.items())[:3]) if near_misses else ""
-        raise Miss(f"Soulseek: no exact MP3 320 or lossless match in {files} files for '{' / '.join(queries)}'{hint}")
+        raise Miss(f"Soulseek: no exact MP3 320 or lossless match in {files} files for '{' / '.join(queries)}'{rejected}{hint}")
+    bad = Counter()  # files that arrived but failed the re-check, by reason
 
     def finish(path: Path, c: dict) -> Path | None:
         if c["lossless"]:
@@ -503,9 +521,12 @@ def soulseek(track: Track, staging: Path) -> Path | None:
         # Re-check with what the file really is: peers often report no bitrate/length.
         # ponytail: an upsampled fake FLAC passes; a spectral check is the upgrade path.
         audio = mutagen.File(path) if path else None
-        real = path and audio and (path.suffix == ".flac" or is_320_cbr(path))
+        real = path and audio and (path.suffix == ".flac" or (low and isinstance(audio, MP3)) or is_320_cbr(path))
         if real and accept(track.artists, track.title, track.duration, c["file"]["filename"], audio.info.length):
+            if low:
+                low_quality[path] = audio.info.bitrate // 1000
             return path
+        bad["not a real 320 CBR" if path and audio and not real else "wrong length" if real else "unreadable"] += 1
         if path:
             path.unlink()
         return None
@@ -526,8 +547,9 @@ def soulseek(track: Track, staging: Path) -> Path | None:
     if huge and not picked:
         queues = ", ".join(f"{c['user']} {c['queue']:,}" for c in huge)
         raise Miss(f"Soulseek: {len(candidates)} exact matches, all with peers whose queue is too long or full ({queues}); retry another day")
-    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded (peers failed, dropped, "
-               "or the file wasn't a real 320 CBR of the right length)")
+    files_bad = ", ".join(f"{n} {w}" for w, n in bad.items())
+    raise Miss(f"Soulseek: {len(candidates)} exact matches, none downloaded: tried {min(len(picked), TRIES)} peers, "
+               f"{files_bad or 'no file arrived'} (the others refused, failed or stalled)")
 
 
 # --- SoundCloud -------------------------------------------------------------

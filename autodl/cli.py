@@ -21,6 +21,7 @@ from .sources import Track, release_date, tracks_for
 WORKERS = 4
 NEW_RELEASE = 30  # days: a missing track younger than this is likely just not shared yet
 WAIT_POLL = 30  # seconds between checks of the queued downloads at the end of a run
+RETRY_AFTER = 120  # seconds before a second pass over missing tracks: Soulseek results vary run to run
 
 
 @dataclass
@@ -89,7 +90,9 @@ def fetch(track: Track, staging: Path, folder: Path) -> Result:
             if waiting:
                 providers.cancel(waiting.parked)
             print(f"  ✓ {track.label}  [{provider.__name__}]")
-            return Result(track, "downloaded", provider.__name__, place_file(got, track, folder))
+            kbps = providers.low_quality.pop(got, None)
+            note = f"lower quality: {kbps} kbps MP3, no 320 or lossless copy found" if kbps else ""
+            return Result(track, "downloaded", provider.__name__, place_file(got, track, folder), note)
     if waiting:
         print(f"  … {track.label}: {waiting}")
         return Result(track, "waiting", "soulseek", reason="; ".join(reasons), parked=waiting.parked)
@@ -206,6 +209,8 @@ def main() -> None:
     ap.add_argument("--download-only", action="store_true", help="skip Mixed In Key and rbxport")
     ap.add_argument("--no-mik", action="store_true", help="skip Mixed In Key (also skipped when it isn't installed)")
     ap.add_argument("--flac", action="store_true", help="prefer lossless, kept as FLAC; MP3 320 when there's none")
+    ap.add_argument("--lower-quality", action="store_true",
+                    help="when no MP3 320 or lossless copy exists, take the best lower-bitrate MP3 (noted in the report)")
     ap.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)  # answer prompts on stdin (the window)
     args = ap.parse_args()
 
@@ -220,6 +225,7 @@ def main() -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / ".autodl-source").write_text(args.url)  # lets the window re-run this playlist
     providers.PREFER_FLAC = args.flac
+    providers.LOWER_QUALITY = args.lower_quality
     lib = Library(folder, use_mik, args.download_only)
     todo = [t for t in tracks if t.id not in lib.done]
     print(f"{name}: {len(tracks)} tracks, {len(todo)} to fetch → {folder}")
@@ -230,17 +236,30 @@ def main() -> None:
         if todo:
             slskd = providers.start_slskd(staging)
             pool = ThreadPoolExecutor(WORKERS)
-            futures = [pool.submit(fetch, t, staging, folder) for t in todo]
-            try:
-                for f in as_completed(futures):
-                    results.append(f.result())
-            except KeyboardInterrupt:  # Stop: keep what's downloaded, drop the rest within seconds
-                stopped = True
-                print("\nStopping: downloaded tracks are kept; Mixed In Key and rbxport run next time.", flush=True)
-                providers.STOP.set()
-                pool.shutdown(cancel_futures=True)
-                results += [f.result() for f in futures if f.done() and not f.cancelled()
-                            and f.result() not in results]
+            batch = todo
+            for second_pass in (False, True):
+                futures = [pool.submit(fetch, t, staging, folder) for t in batch]
+                try:
+                    for f in as_completed(futures):
+                        results.append(f.result())
+                    missing = [r for r in results if r.status == "missing"]
+                    if second_pass or not missing:
+                        break
+                    print(f"\nSecond try for {len(missing)} missing tracks in {RETRY_AFTER} s "
+                          "(Soulseek results vary from one search to the next)…")
+                    time.sleep(RETRY_AFTER)
+                    results = [r for r in results if r.status != "missing"]
+                    batch = [r.track for r in missing]
+                except KeyboardInterrupt:  # Stop: keep what's downloaded, drop the rest within seconds
+                    stopped = True
+                    print("\nStopping: downloaded tracks are kept; Mixed In Key and rbxport run next time.", flush=True)
+                    providers.STOP.set()
+                    pool.shutdown(cancel_futures=True)
+                    results += [f.result() for f in futures if f.done() and not f.cancelled()
+                                and f.result() not in results]
+                    seen = {r.track.id for r in results}  # stopped mid second pass: keep first-pass misses
+                    results += [r for r in (missing if second_pass else []) if r.track.id not in seen]
+                    break
             pool.shutdown()
             order = {t.id: i for i, t in enumerate(tracks)}
             results.sort(key=lambda r: order[r.track.id])

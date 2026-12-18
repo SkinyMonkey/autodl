@@ -195,34 +195,46 @@ def same_version(a: Parsed, b: Parsed) -> bool:
     return (a.base == b.base and a.core == b.core) or flat(a) == flat(b)
 
 
+APOSTROPHES = re.compile(r"['\u2019\u00b4`\u02bc]")
+
+
 def _artist_in_path(artists: list[str], path: str) -> bool:
-    return bool(artists) and _has(normalize(path.replace("_", " ")), primary_artist(artists))
+    """Also with apostrophes dropped rather than spaced: "Geins't Naït" finds "geinst_nait"."""
+    if not artists:
+        return False
+    path, artist = path.replace("_", " "), first_artist(artists)
+    return any(_has(normalize(f(path)), normalize(f(artist))) for f in (str, lambda x: APOSTROPHES.sub("", x)))
 
 
-def accept(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> Parsed | None:
-    """The parsed candidate when `path` is exactly the track, else None."""
+def check(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> tuple[Parsed | None, str]:
+    """(the parsed candidate, "") when `path` is exactly the track, else (None, why not)."""
     if length is not None and length < MIN_SECONDS and not (duration and duration < MIN_SECONDS):
-        return None  # a short file is junk, unless the track itself is short
+        return None, "under 60 s"  # a short file is junk, unless the track itself is short
     if not _artist_in_path(artists, path):
-        return None
+        return None, "artist not in path"
     src = parse_title(title)
     if not src.base:
-        return None
+        return None, "no title to match"
     cand = next((c for c in candidate_titles(path, artists) if same_version(c, src)), None)
     if cand is None:
-        return None
+        return None, "other title or version"
     if src.length == "extended" and cand.length == "radio":
-        return None  # Extended may stand in for a radio edit, never the reverse
+        return None, "radio edit"  # Extended may stand in for a radio edit, never the reverse
     if duration and length:
         too_short = length < duration - TOLERANCE
         if cand.length == src.length:
             # ponytail: unlabeled/"Original Mix" files are often the long version, so only
             # a shorter one is suspicious; tagged ones (extended/radio) must be the same length.
             if too_short or (src.length and length > duration + TOLERANCE):
-                return None
+                return None, "wrong length"
         elif src.length == "extended" and too_short:
-            return None  # an unlabeled file shorter than the named Extended is another cut
-    return cand
+            return None, "wrong length"  # an unlabeled file shorter than the named Extended is another cut
+    return cand, ""
+
+
+def accept(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> Parsed | None:
+    """The parsed candidate when `path` is exactly the track, else None."""
+    return check(artists, title, duration, path, length)[0]
 
 
 def near(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> bool:

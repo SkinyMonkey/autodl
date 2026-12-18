@@ -94,9 +94,9 @@ class App:
 
         opts = ttk.Frame(root, padding=(8, 0))
         opts.pack(fill="x")
-        self.flac, self.download_only, self.no_mik = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
+        self.flac, self.download_only, self.no_mik, self.lower = (tk.BooleanVar() for _ in range(4))
         for text, var in (("Prefer FLAC (else MP3 320)", self.flac), ("Download only", self.download_only),
-                          ("Skip Mixed In Key", self.no_mik)):
+                          ("Skip Mixed In Key", self.no_mik), ("Accept lower bitrate if nothing else", self.lower)):
             ttk.Checkbutton(opts, text=text, variable=var).pack(side="left", padx=(0, 12))
 
         self.ask = ttk.Frame(root, padding=8)
@@ -219,7 +219,7 @@ class App:
         if not url or self.proc:
             return
         flags = [f for f, var in (("--flac", self.flac), ("--download-only", self.download_only),
-                                  ("--no-mik", self.no_mik)) if var.get()]
+                                  ("--no-mik", self.no_mik), ("--lower-quality", self.lower)) if var.get()]
         self.folder = None
         self.start([url, *flags, "--ask"])
 
