@@ -6,7 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-from .match import PREFIX_NOISE, parse_title, primary_artist
+from .match import DASH, PREFIX_NOISE, parse_title, primary_artist
 
 
 @dataclass
@@ -27,8 +27,8 @@ class Track:
 def split_artist(title: str, fallback: list[str]) -> tuple[list[str], str]:
     """'Artist - Title (X Remix)' -> (['Artist'], 'Title (X Remix)'); else (fallback, title)."""
     title = PREFIX_NOISE.sub("", title).strip()
-    if " - " in title:
-        artist, rest = title.split(" - ", 1)
+    if DASH.search(title):
+        artist, rest = DASH.split(title, 1)
         return [artist.strip()], rest.strip()
     return fallback, title
 

@@ -257,3 +257,25 @@ def test_same_song_listed_twice_is_fetched_once(monkeypatch):
     monkeypatch.setitem(sources.SOURCES, "example.com", lambda url: ("P", listed))
     _, tracks = sources.tracks_for("https://example.com/p")
     assert [t.id for t in tracks] == ["single", "remix"]
+
+
+def test_report_misses_2026_12():
+    # Short track that really is short (55 s a capella); short junk is still refused.
+    gainsbourg = (["Serge Gainsbourg"], "Ecce homo et cætera a capella", 55)
+    assert ok(gainsbourg, "x/53. Serge Gainsbourg - Ecce Homo Et Cætera a Capella.mp3", 55)
+    assert not ok((["A"], "Song", 200), "x/A - Song.mp3", 30)
+    # Non-Latin titles.
+    assert ok((["Fuxing Tapes"], "鬼压床", 200), "x/Fuxing Tapes - 鬼压床.mp3", 200)
+    assert not ok((["Fuxing Tapes"], "鬼压床", 200), "x/Fuxing Tapes - 其他.mp3", 200)
+    # "(year, label)" is noise.
+    assert ok((["Thick Pigeon"], "Dog (1982, Les Disques Du Crépuscule)", 200), "x/Thick Pigeon - Dog.mp3", 200)
+    assert parse_title("Song (Part 2)").base == "song part 2"
+    # En/em dashes split artist and title.
+    from autodl.sources import split_artist
+    assert split_artist("Can — Uphill (1968)", ["Chief Warhead"]) == (["Can"], "Uphill (1968)")
+    assert split_artist('Jonathan Kusuma – "Mordor Disko"', ["x"]) == (["Jonathan Kusuma"], '"Mordor Disko"')
+    assert ok((["Can"], "Uphill (1968)", None), "x/Can — Uphill.mp3")
+    # "Track - Album LP - [cat] - year" (YouTube uploads).
+    wanzer = (["Beau Wanzer"], "Shitty Cough 14 - Untitled LP - [BW04] - 2017", 240)
+    assert ok(wanzer, r"x\Beau Wanzer - 2017 - untitled LP (BW-04)\07 Shitty Cough 14.mp3", 240)
+    assert parse_title("Help - EP").base == "help"

@@ -17,12 +17,13 @@ VERSION = re.compile(
 NOISE = re.compile(
     r"^(official (music )?(video|audio)|(official )?lyrics?( video)?|visuali[sz]er|hd|hq|4k|"
     r"free (dl|download)|out now|premiere|from .+|explicit|clean|remaster(ed)?( \d{4})?|\d{4} remaster(ed)?|"
-    r"\d{4}|[a-z]+ ?\d{2,}|.*\b(www|com|net|org|kbps|320)\b.*)$"  # year, catalog no., site/bitrate junk
+    r"\d{4}|[a-z]+ ?\d{2,}|.*\b(lp|ep)|.*\b(www|com|net|org|kbps|320)\b.*)$"  # year, catalog no., site/bitrate junk
 )
+YEAR_LABEL = re.compile(r"^\s*(19|20)\d\d\s*,")  # "(1982, Les Disques Du Crépuscule)"
 PREFIX_NOISE = re.compile(r"^\s*(premiere|free dl|free download|out now)\s*[:|\-]\s*", re.I)
 FEAT = re.compile(r"\s(feat|ft|featuring)\.?\s.*$", re.I)
 BRACKETS = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
-DASH = re.compile(r"\s+-\s+")
+DASH = re.compile(r"\s+[-\u2013\u2014]\s+")  # "-", en dash, em dash
 SCENE_DASH = re.compile(r"-(?![^()\[\]]*[)\]])")  # "artist-title_(version)-group", never inside brackets
 TRAILING_LENGTH = re.compile(r"\s(extended(?: mix| version| edit)?|original(?: mix| version)?|radio (?:edit|mix|version))$")
 JOINERS = {"and", "feat", "ft", "featuring", "x", "vs", "with"}
@@ -53,7 +54,7 @@ def normalize(s: str) -> str:
     s = "".join(c for c in s if not unicodedata.combining(c)).lower().replace("&", " and ")
     s = re.sub(r"\brmx\b", "remix", s)
     s = re.sub(r"\bxtnd\b", "extended", s)
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+    return " ".join(re.sub(r"[\W_]+", " ", s).split())  # keeps non-Latin scripts: "鬼压床"
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,8 @@ class Parsed:
 
 def is_tag(inner: str) -> bool:
     """A bracket that labels the track (version, feat, noise) rather than naming it."""
+    if YEAR_LABEL.match(inner):
+        return True
     inner = normalize(inner)
     return inner.split()[:1] in (["feat"], ["ft"], ["featuring"]) or bool(NOISE.match(inner) or VERSION.search(inner))
 
@@ -83,7 +86,7 @@ def parse_title(title: str) -> Parsed:
 
     def bracket(m):
         inner = normalize(m.group(1))
-        if inner.split()[:1] in (["feat"], ["ft"], ["featuring"]) or NOISE.match(inner):
+        if inner.split()[:1] in (["feat"], ["ft"], ["featuring"]) or NOISE.match(inner) or YEAR_LABEL.match(m.group(1)):
             return " "
         if VERSION.search(inner):
             versions.append(inner)
@@ -152,7 +155,7 @@ def candidate_titles(path: str, artists=()) -> list[Parsed]:
     name = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0].replace("_", " ")
     name = TRACKNUM.sub("", name, count=1).strip()
     layouts = [DASH.split(name)]
-    if " - " not in name and "-" in name:
+    if not DASH.search(name) and "-" in name:
         layouts.append(SCENE_DASH.split(name))
     names = _artist_names(artists)
     out = []
@@ -198,8 +201,8 @@ def _artist_in_path(artists: list[str], path: str) -> bool:
 
 def accept(artists: list[str], title: str, duration: float | None, path: str, length: float | None) -> Parsed | None:
     """The parsed candidate when `path` is exactly the track, else None."""
-    if length is not None and length < MIN_SECONDS:
-        return None
+    if length is not None and length < MIN_SECONDS and not (duration and duration < MIN_SECONDS):
+        return None  # a short file is junk, unless the track itself is short
     if not _artist_in_path(artists, path):
         return None
     src = parse_title(title)
