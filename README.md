@@ -1,6 +1,6 @@
 # autodl
 
-`autodl <playlist url>`: YouTube Music / SoundCloud / Spotify playlist → exact versions as MP3 320 from Soulseek
+`autodl <playlist url>`: YouTube / YouTube Music / SoundCloud / Spotify playlist → exact versions as MP3 320 from Soulseek
 (SoundCloud: uploader's original as fallback) → Mixed In Key → rbxport playlist named after the source.
 
 Never takes a near-match: "Song" never matches "Song (X Remix)", and "X Remix" never matches

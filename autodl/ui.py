@@ -21,7 +21,7 @@ from . import providers
 
 ROOT = Path.home() / "Music/autodl"
 ASK = "Keep autodl running until they arrive?"
-PLACEHOLDER = "Paste a Spotify, YouTube Music or SoundCloud playlist link"
+PLACEHOLDER = "Paste a Spotify, YouTube, YouTube Music or SoundCloud playlist link"
 COLORS = {"ok": "#1a7f37", "wait": "#b35900", "miss": "#cf222e", "note": "#6e7781"}
 STATUS_TAG = {"downloaded": "ok", "already": "ok", "waiting": "wait", "missing": "miss"}
 

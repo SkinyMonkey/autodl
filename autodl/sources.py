@@ -122,6 +122,7 @@ SOURCES = {
     "music.youtube.com": ytmusic,
     "www.youtube.com": ytmusic,
     "youtube.com": ytmusic,
+    "m.youtube.com": ytmusic,
     "soundcloud.com": soundcloud,
     "m.soundcloud.com": soundcloud,
 }
